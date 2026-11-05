@@ -1,3 +1,4 @@
+import { parseCallConfig, type CallBindings } from "./core/call/config.js";
 import { z } from "zod";
 import { parseAddressBookJson } from "./core/addressbook.js";
 
@@ -6,7 +7,7 @@ import { parseAddressBookJson } from "./core/addressbook.js";
  * Every field listed here must have a corresponding `[[kv_namespaces]]`, `[vars]`, or
  * `wrangler secret put` entry.
  */
-export interface Env {
+export interface Env extends CallBindings {
   // KV namespaces
   TS_IDEMPOTENCY: KVNamespace;
   TS_LEDGER: KVNamespace;
@@ -216,6 +217,14 @@ export function checkEnv(env: unknown): EnvCheck {
   ) {
     problems.push({ variable: "IPC_INBOUND_DRY_RUN", rule: "forbidden_in_production" });
     details.push("  - IPC_INBOUND_DRY_RUN must not be 'true' when TRAILSCRIBE_ENV=production");
+  }
+
+  try {
+    parseCallConfig(raw as CallBindings);
+  } catch (error) {
+    for (const variable of (error as Error).message.split(", ")) {
+      problems.push({ variable, rule: "invalid_call_config" });
+    }
   }
 
   if (problems.length > 0) {

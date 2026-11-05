@@ -60,6 +60,8 @@ export async function orchestrate(
   ctx: OrchestratorContext,
 ): Promise<OrchestrateResult> {
   switch (command.type) {
+    case "call":
+      return { body: "Calls are not available." };
     case "ping":
       await recordTransaction({
         command: "ping",

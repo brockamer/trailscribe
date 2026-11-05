@@ -33,6 +33,10 @@ export function parseCommand(message: string): ParsedCommand | undefined {
   const rest = trimmed.slice(parts[0].length).trim();
 
   switch (verb) {
+    case "call": {
+      const m = rest.match(/^(\+1\d{10}|\d{10})\s+([\s\S]+)$/);
+      return m ? { type: "call", number: m[1], note: m[2].trim() } : undefined;
+    }
     case "ping":
       return { type: "ping" };
     case "help":
@@ -115,6 +119,7 @@ export function parseCommand(message: string): ParsedCommand | undefined {
  * forms follow `docs/field-commands.md`.
  */
 const USAGE_HINTS: Readonly<Record<string, string>> = {
+  call: "Use !call <US number> <note>.",
   todo: "!todo needs a task. Example: !todo resupply fuel at Onion Valley",
   drop: "!drop needs a note. Example: !drop pika calling near the outlet",
   note: "!note needs text. Example: !note crossed the creek at the second bridge",

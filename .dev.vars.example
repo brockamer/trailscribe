@@ -67,3 +67,7 @@ MAPSHARE_KEY=trailscribe
 # Empty string = unprotected feed (no auth header sent). Pipe with echo -n
 # to strip trailing newlines: `echo -n "<code>" | wrangler secret put MAPSHARE_PASSWORD --env <env>`.
 MAPSHARE_PASSWORD=
+
+# Calls remain disabled until setup and live validation.
+CALL_ENABLED=false
+# See docs/call-setup.md for call secrets; do not commit populated values.

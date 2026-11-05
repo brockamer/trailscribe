@@ -12,7 +12,7 @@ export default defineWorkersConfig({
           bindings: { ...callBindings(), IPC_INBOUND_DRY_RUN: "true", APPEND_COST_SUFFIX: "false" },
           compatibilityDate: "2024-10-11",
           compatibilityFlags: ["nodejs_compat"],
-          durableObjects: { TS_CALLS: "CallCoordinator" },
+          durableObjects: { TS_CALLS: { className: "CallCoordinator", useSQLite: true } },
           r2Buckets: ["TS_CALL_AUDIO"],
         },
       },

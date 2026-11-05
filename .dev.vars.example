@@ -71,3 +71,5 @@ MAPSHARE_PASSWORD=
 # Calls remain disabled until setup and live validation.
 CALL_ENABLED=false
 # See docs/call-setup.md for call secrets; do not commit populated values.
+# Outbound Twilio requests require TWILIO_API_KEY_SID and TWILIO_API_KEY_SECRET.
+# TWILIO_AUTH_TOKEN is retained only for signed callbacks.

@@ -14,7 +14,7 @@
 
 https://github.com/brockamer/trailscribe/issues/152
 
-Status: native offline implementation complete. Tasks 1–8 and the offline portion of Task 9 are verified: 825 unit tests, 18 Workers storage tests, typecheck, lint, formatting and a staging dry-run build pass. Independent review findings are fixed. Account setup, live acceptance and activation remain pending. Keep calls disabled until the account checks and authorized live validation in Task 9 pass.
+Status: native offline implementation complete. Tasks 1–8 and the offline portion of Task 9 are verified: 831 unit tests, 18 SQLite-backed Workers storage tests, typecheck, lint, formatting and a staging dry-run build pass. Independent review findings are fixed. The disabled build is deployed to staging with the private R2 audio bucket, SQLite call coordinator, API-key authentication and private style secret. Provider account validation, live acceptance and production activation remain pending. Keep calls disabled until the account checks and authorized live validation in Task 9 pass.
 
 ## Global Constraints
 
@@ -133,7 +133,7 @@ interface DestinationQuote {
 - [ ] Write cases asserting `parseCommand('!call +12025550123 late Sunday')` returns the exact union above; bare/missing-note/punctuated-number commands get a usage hint. Syntax is contiguous ten digits or `+1` plus ten digits; semantic country checks occur later.
 - [ ] Add config tests: unset/false `CALL_ENABLED` requires no provider config; enabled with a missing required field fails by field name only. Guide above 8 KiB, wrong version, unknown keys, non-string arrays or excessive examples is rejected without content in errors. Test UTF-8 byte length rather than JS character count.
 - [ ] Run `pnpm test -- tests/call-config.test.ts tests/call-style.test.ts tests/grammar.test.ts` and confirm the new assertions fail before implementation.
-- [ ] Implement schemas with zod. Settings: `CALL_ENABLED=false`, `CALL_FROM_NUMBER`, `CALL_SENDER_NAME`, `CALL_PUBLIC_ORIGIN`, `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL_ID`, `CALL_MAX_USD=1`, `CALL_DAILY_MAX_USD=5`, `CALL_RATES_JSON`. Secrets: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `ELEVENLABS_API_KEY`, optional `CALL_STYLE_JSON`. Bindings: `TS_CALLS`, `TS_CALL_AUDIO`. Require an HTTPS configured public origin; never construct signed callback origins from an untrusted request host. Reject limits above the approved defaults until a new approval.
+- [ ] Implement schemas with zod. Settings: `CALL_ENABLED=false`, `CALL_FROM_NUMBER`, `CALL_SENDER_NAME`, `CALL_PUBLIC_ORIGIN`, `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL_ID`, `CALL_MAX_USD=1`, `CALL_DAILY_MAX_USD=5`, `CALL_RATES_JSON`. Secrets: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`, `ELEVENLABS_API_KEY`, optional `CALL_STYLE_JSON`. Bindings: `TS_CALLS`, `TS_CALL_AUDIO`. Require an HTTPS configured public origin; never construct signed callback origins from an untrusted request host. Reject limits above the approved defaults until a new approval.
 - [ ] Guide format is `{version:1,tone:[],phrasing:[],spoken_rules:[],avoid:[],examples:[]}` with arrays of strings, each ≤1,000 characters and each array ≤12 entries; total ≤8 KiB. Add `data/private/` to ignore rules. Never place real guide text in tests.
 - [ ] Run focused tests and typecheck; commit `feat(call): define disabled configuration and command contract`.
 

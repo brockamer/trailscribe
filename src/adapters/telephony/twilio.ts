@@ -3,7 +3,7 @@ import type { CallConfig } from "../../core/call/config.js";
 import type { DestinationQuote } from "../../core/call/types.js";
 const sidSchema = z.string().regex(/^CA[0-9a-fA-F]{32}$/);
 function auth(c: CallConfig): string {
-  return `Basic ${btoa(`${c.TWILIO_ACCOUNT_SID}:${c.TWILIO_AUTH_TOKEN}`)}`;
+  return `Basic ${btoa(`${c.TWILIO_API_KEY_SID}:${c.TWILIO_API_KEY_SECRET}`)}`;
 }
 async function request(url: string, c: CallConfig, init: RequestInit = {}): Promise<unknown> {
   try {

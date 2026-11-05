@@ -49,6 +49,10 @@ it.each([
   { CALL_PUBLIC_ORIGIN: "https://example.test/path" },
   { CALL_RATES_JSON: "PRIVATE" },
   { CALL_STYLE_JSON: "PRIVATE" },
+  { TWILIO_API_KEY_SID: undefined },
+  { TWILIO_API_KEY_SECRET: undefined },
+  { TWILIO_API_KEY_SID: "AC" + "0".repeat(32) },
+  { TWILIO_API_KEY_SECRET: "short" },
 ])("rejects invalid enabled configuration", (changes) =>
   expect(() => parseCallConfig({ ...callBindings(), ...changes })).toThrow(),
 );

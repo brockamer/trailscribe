@@ -4,6 +4,47 @@ import { parseCallConfig } from "../src/core/call/config.js";
 import { callBindings } from "./helpers/call.js";
 const config = () => parseCallConfig(callBindings())!;
 afterEach(() => vi.unstubAllGlobals());
+it("uses the API key for lookup, pricing, create and status while keeping the account in URLs", async () => {
+  const seen: { url: string; authorization: string | null }[] = [];
+  const replies = [
+    { valid: true, country_code: "US", phone_number: "+12025550124" },
+    { price_unit: "USD", outbound_call_prices: [{ current_price: "0.014" }] },
+    { sid: "CA" + "1".repeat(32) },
+    { sid: "CA" + "1".repeat(32), status: "completed", price: "-0.014", price_unit: "USD" },
+  ];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    seen.push({ url, authorization: new Headers(init.headers).get("Authorization") });
+    return Response.json(replies.shift());
+  });
+  const c = config();
+  await lookupDestination("2025550124", c);
+  const { sid } = await createCallOnce(
+    { to: "+12025550124", twimlUrl: "https://example.test/t", statusUrl: "https://example.test/s" },
+    c,
+    new AbortController().signal,
+  );
+  await readCall(sid, c);
+  expect(seen).toHaveLength(4);
+  for (const request of seen) {
+    expect(atob(request.authorization!.slice(6))).toBe(
+      "SK" + "2".repeat(32) + ":test-api-secret-" + "3".repeat(32),
+    );
+  }
+  expect(seen[2].url).toBe(
+    "https://api.twilio.com/2010-04-01/Accounts/AC" + "0".repeat(32) + "/Calls.json",
+  );
+});
+it("fails closed on denied pricing without retrying with the primary token", async () => {
+  const f = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({ valid: true, country_code: "US", phone_number: "+12025550124" }),
+    )
+    .mockResolvedValueOnce(new Response("denied", { status: 403 }));
+  vi.stubGlobal("fetch", f);
+  await expect(lookupDestination("2025550124", config())).rejects.toThrow("Twilio request failed");
+  expect(f).toHaveBeenCalledTimes(2);
+});
 it.each([new Error("PRIVATE"), new Response("PRIVATE", { status: 500 })])(
   "never repeats paid create",
   async (result) => {

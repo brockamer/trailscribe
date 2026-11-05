@@ -102,6 +102,9 @@ name = "trailscribe-staging"
 [env.staging.vars]
 TRAILSCRIBE_ENV = "staging"
 CALL_ENABLED = "false"
+CALL_SENDER_NAME = "TrailScribe"
+CALL_PUBLIC_ORIGIN = "https://trailscribe-staging.trailscribe.workers.dev"
+ELEVENLABS_MODEL_ID = "eleven_multilingual_v2"
 GOOGLE_MAPS_BASE = "https://www.google.com/maps/search/?api=1&query="
 MAPSHARE_BASE = "https://share.garmin.com"
 TRACK_LOOKBACK_HOURS = "12"
@@ -131,6 +134,19 @@ IMAGE_PROVIDER = "replicate"
 IMAGE_MODEL = "black-forest-labs/flux-2-max"
 IMAGE_COST_PER_CALL_USD = "0.10"
 JOURNAL_IMAGE_PATH_TEMPLATE = "assets/images/{yyyy}-{mm}-{dd}-{slug}.{ext}"
+
+# Staging audio bucket provisioned with one-day expiration and no public access.
+[[env.staging.r2_buckets]]
+binding = "TS_CALL_AUDIO"
+bucket_name = "trailscribe-call-audio-staging"
+
+[[env.staging.durable_objects.bindings]]
+name = "TS_CALLS"
+class_name = "CallCoordinator"
+
+[[env.staging.migrations]]
+tag = "call-coordinator-v1"
+new_sqlite_classes = ["CallCoordinator"]
 
 [[env.staging.kv_namespaces]]
 binding = "TS_IDEMPOTENCY"

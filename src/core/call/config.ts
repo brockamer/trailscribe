@@ -12,6 +12,8 @@ export interface CallBindings {
   CALL_RATES_JSON?: string;
   TWILIO_ACCOUNT_SID?: string;
   TWILIO_AUTH_TOKEN?: string;
+  TWILIO_API_KEY_SID?: string;
+  TWILIO_API_KEY_SECRET?: string;
   ELEVENLABS_API_KEY?: string;
   CALL_STYLE_JSON?: string;
   TS_CALLS?: DurableObjectNamespace;
@@ -55,6 +57,8 @@ const schema = z.object({
   CALL_DAILY_MAX_USD: z.coerce.number().finite().positive().max(5).default(5),
   TWILIO_ACCOUNT_SID: z.string().regex(/^AC[0-9a-fA-F]{32}$/),
   TWILIO_AUTH_TOKEN: z.string().min(16),
+  TWILIO_API_KEY_SID: z.string().regex(/^SK[0-9a-fA-F]{32}$/),
+  TWILIO_API_KEY_SECRET: z.string().min(16),
   ELEVENLABS_API_KEY: z.string().min(8),
   CALL_RATES_JSON: z.string(),
 });

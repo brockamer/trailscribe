@@ -10,6 +10,8 @@ export function callBindings(): CallBindings {
     ELEVENLABS_MODEL_ID: "eleven_multilingual_v2",
     TWILIO_ACCOUNT_SID: "AC" + "0".repeat(32),
     TWILIO_AUTH_TOKEN: "x".repeat(32),
+    TWILIO_API_KEY_SID: "SK" + "2".repeat(32),
+    TWILIO_API_KEY_SECRET: "test-api-secret-" + "3".repeat(32),
     ELEVENLABS_API_KEY: "x".repeat(32),
     CALL_RATES_JSON: JSON.stringify({
       llmInputPer1k: 0.004,

@@ -12,9 +12,10 @@ export function usageTotals(r: CallRecord): CallTotals {
   const uncertain =
     r.stage !== "terminal" ||
     ["unknown", "preparation_uncertain", "failed"].includes(r.outcome ?? "");
+  const hasCall = !!(r.sid || r.hadCallSid);
   const measured = costs.reduce((s, x) => s + (x.actualUsd ?? x.estimateUsd), 0);
   const telephone =
-    r.quote && r.sid
+    r.quote && hasCall
       ? r.quote.detectionUsd + (!r.costs.telephony ? 5 * r.quote.perMinuteUsd : 0)
       : 0;
   return {
@@ -23,7 +24,7 @@ export function usageTotals(r: CallRecord): CallTotals {
       ? Math.max(r.reservation / 1e6, measured + telephone)
       : measured + telephone,
     actualUsd: costs.reduce((s, x) => s + (x.actualUsd ?? 0), 0),
-    pending: (uncertain && r.reservation > 0) || !!(r.sid && !r.costs.telephony) ? 1 : 0,
+    pending: (uncertain && r.reservation > 0) || !!(hasCall && !r.costs.telephony) ? 1 : 0,
     credits: costs.reduce((s, x) => s + (x.credits ?? 0), 0),
     tokens: r.costs.script
       ? (r.costs.script.promptTokens ?? 0) + (r.costs.script.completionTokens ?? 0)

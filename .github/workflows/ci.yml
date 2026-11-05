@@ -28,6 +28,9 @@ jobs:
       - name: Test
         run: pnpm test
 
+      - name: Durable call coordination tests
+        run: pnpm test:call-workers
+
       - name: Lint
         run: pnpm lint
 

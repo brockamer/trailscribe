@@ -322,3 +322,14 @@ describe("sendReply — dry-run flag", () => {
     }
   });
 });
+
+test("durably claimed call replies do not retry an ambiguous send", async () => {
+  fetchSpy.mockRejectedValue(new Error("response lost"));
+  await expect(
+    sendReply("123456789012345", ["Call outcome unknown."], env, {
+      retryPolicy: "none",
+      delay: noDelay,
+    }),
+  ).rejects.toThrow();
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+});

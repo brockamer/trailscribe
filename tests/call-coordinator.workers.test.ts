@@ -283,3 +283,96 @@ it("supports scoped audio GET, HEAD and byte ranges", async () => {
   expect([...new Uint8Array(await part.arrayBuffer())]).toEqual([2, 3]);
   await bindings.TS_CALL_AUDIO!.delete("call/test.wav");
 });
+it("retains estimated telephony usage and pending count after private identifier erasure", async () => {
+  const s = stub();
+  const day = new Date().toISOString().slice(0, 10);
+  await seed(s, {
+    ...record(),
+    stage: "terminal",
+    outcome: "sequence_finished",
+    reported: true,
+    sid: "CA" + "1".repeat(32),
+    receivedAt: Date.now() - 86400001,
+    costs: { audio: { estimateUsd: 0.2, source: "estimate" } },
+    quote: {
+      e164: "+12025550124",
+      country: "US",
+      perMinuteUsd: 0.02,
+      detectionUsd: 0.0075,
+      verifiedAt: 0,
+    },
+  });
+  const totals = async () => (await s.fetch("https://internal/totals?period=" + day)).json();
+  const before = await totals();
+  await runInDurableObject(s, async (instance) => {
+    await (instance as CallCoordinator).alarm();
+  });
+  expect((await read(s))?.sid).toBeUndefined();
+  expect(await totals()).toEqual(before);
+});
+it.each(["busy", "no-answer", "completed"])(
+  "uses signed terminal %s evidence when status polling fails",
+  async (status) => {
+    const s = stub();
+    await seed(s, record());
+    expect((await event(s, { CallStatus: status })).status).toBe(200);
+    fetchMock.activate();
+    fetchMock.disableNetConnect();
+    fetchMock
+      .get("https://api.twilio.com")
+      .intercept({
+        path: "/2010-04-01/Accounts/AC" + "0".repeat(32) + "/Calls/CA" + "1".repeat(32) + ".json",
+        method: "GET",
+      })
+      .replyWithError(new Error("unavailable"));
+    await runInDurableObject(s, async (instance, state) => {
+      const r = await state.storage.get<CallRecord>("call:" + "a".repeat(64));
+      await state.storage.put("call:" + r!.key, {
+        ...r,
+        deadline: Date.now() - 1,
+        monitorAttempt: 2,
+      });
+      await (instance as CallCoordinator).alarm();
+    });
+    expect((await read(s))?.outcome).toBe(
+      status === "busy" ? "busy" : status === "no-answer" ? "no_answer" : "playback_unconfirmed",
+    );
+    fetchMock.assertNoPendingInterceptors();
+  },
+);
+it("R2 deletion failures do not prevent result delivery or timed private-data erasure", async () => {
+  const s = stub();
+  await seed(s, {
+    ...record(),
+    stage: "terminal",
+    outcome: "busy",
+    reported: false,
+    receivedAt: Date.now() - 86400001,
+  });
+  await runInDurableObject(s, async (instance, state) => {
+    const coordinator = instance as CallCoordinator;
+    // Replace only the R2 seam; storage, transactions and alarm execution remain real.
+    const owner = coordinator as unknown as { env: Env };
+    const original = owner.env;
+    owner.env = {
+      ...original,
+      TS_CALL_AUDIO: {
+        delete: async () => {
+          throw new Error("R2 unavailable");
+        },
+      } as unknown as R2Bucket,
+    };
+    try {
+      await coordinator.alarm();
+    } finally {
+      owner.env = original;
+    }
+    const r = await state.storage.get<CallRecord>("call:" + "a".repeat(64));
+    expect(r?.reported).toBe(true);
+    expect(r?.replyClaims?.[0]).toBe(true);
+    expect(r?.note).toBe("");
+    expect(r?.number).toBe("");
+    expect(r?.imei).toBe("");
+    expect(r?.audioKey).toBeDefined();
+  });
+});

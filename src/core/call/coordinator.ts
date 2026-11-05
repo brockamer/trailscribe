@@ -149,13 +149,18 @@ export class CallCoordinator {
       await tx.setAlarm(now + 1000);
     });
   }
-  private async finish(key: string, outcome: CallOutcome, reason?: string): Promise<void> {
+  private async finish(
+    key: string,
+    outcome: CallOutcome,
+    reason?: string,
+    terminalStatus?: string,
+  ): Promise<void> {
     await this.state.storage.transaction(async (tx) => {
       const r = await tx.get<CallRecord>("call:" + key);
       if (!r || r.stage === "terminal") return;
       r.stage = "terminal";
       r.step = "done";
-      r.outcome = outcome;
+      r.outcome = terminalStatus ? this.outcome(r, terminalStatus) : outcome;
       r.reason = reason;
       r.terminalAt = Date.now();
       r.token = undefined;
@@ -395,12 +400,18 @@ export class CallCoordinator {
             };
           });
         if (terminalStatuses.includes(status.status)) {
-          await this.finish(r.key, this.outcome(r, status.status));
+          await this.finish(r.key, "unknown", undefined, r.terminalStatus ?? status.status);
           return;
         }
       } catch {
         /* read-only reconciliation can run again */
       }
+    }
+    // Signed terminal evidence is sufficient for the outcome even if price polling fails.
+    const latest = await this.state.storage.get<CallRecord>("call:" + r.key);
+    if (latest?.terminalStatus) {
+      await this.finish(r.key, "unknown", undefined, latest.terminalStatus);
+      return;
     }
     const attempt = (r.monitorAttempt ?? 0) + 1;
     if (attempt >= 3) {
@@ -484,9 +495,11 @@ export class CallCoordinator {
     }
     if (terminalStatuses.includes(data.CallStatus)) {
       await this.change(r.key, (current) => {
+        current.terminalStatus ??= data.CallStatus;
+        current.statusObservedAt ??= Date.now();
         current.step = "monitor";
         current.claimed = true;
-        current.deadline = Date.now() + 30000;
+        current.deadline = current.statusObservedAt! + 30000;
       });
       await this.schedule(Date.now() + 30000);
     }
@@ -498,6 +511,22 @@ export class CallCoordinator {
     });
   }
   private async cleanupAndReport(r: CallRecord): Promise<void> {
+    // Erasure is independent of R2, provider reads and delivery availability.
+    // Keep only non-identifying evidence needed for stable financial totals.
+    if (Date.now() - r.receivedAt >= 86400000)
+      await this.change(r.key, (current) => {
+        current.hadCallSid ||= !!current.sid;
+        current.number = "";
+        current.note = "";
+        current.script = undefined;
+        current.imei = "";
+        current.sid = undefined;
+        current.token = undefined;
+        current.tokenHash = undefined;
+        current.mediaToken = undefined;
+        if (current.quote) current.quote.e164 = "";
+      });
+
     if (
       r.sid &&
       !r.costs.telephony &&
@@ -526,14 +555,21 @@ export class CallCoordinator {
         /* bounded read-only reconciliation; keep estimate */
       }
     }
+    let audioDeleted = !r.audioKey;
     if (r.audioKey) {
-      await this.env.TS_CALL_AUDIO?.delete(r.audioKey);
-      await this.change(r.key, (current) => {
-        current.audioKey = undefined;
-      });
+      try {
+        if (!this.env.TS_CALL_AUDIO) throw new Error("Audio binding unavailable");
+        await this.env.TS_CALL_AUDIO.delete(r.audioKey);
+        await this.change(r.key, (current) => {
+          current.audioKey = undefined;
+        });
+        audioDeleted = true;
+      } catch {
+        /* retain cleanup key for a later alarm; do not block the result */
+      }
     }
     await this.account(r);
-    if (!r.reported) {
+    if (!r.reported && r.imei) {
       let costUsdMtd: number | undefined;
       if (appendCostSuffix(this.env)) {
         const ledger = await monthlyTotals(this.env);
@@ -570,20 +606,10 @@ export class CallCoordinator {
         current.reported = true;
       });
     }
-    if (Date.now() - r.receivedAt >= 86400000)
-      await this.change(r.key, (current) => {
-        current.number = "";
-        current.note = "";
-        current.script = undefined;
-        current.imei = "";
-        current.sid = undefined;
-        current.token = undefined;
-        current.tokenHash = undefined;
-        current.mediaToken = undefined;
-        if (current.quote) current.quote.e164 = "";
-      });
-    if (Date.now() - r.receivedAt >= 7 * 86400000) await this.state.storage.delete("call:" + r.key);
+    if (Date.now() - r.receivedAt >= 7 * 86400000 && audioDeleted)
+      await this.state.storage.delete("call:" + r.key);
   }
+
   private async account(r: CallRecord): Promise<void> {
     await this.state.storage.transaction(async (tx) => {
       const current = await tx.get<CallRecord>("call:" + r.key);

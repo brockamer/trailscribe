@@ -222,3 +222,9 @@ crons = ["0 */6 * * *"]
 [observability]
 enabled = true
 head_sampling_rate = 1.0
+
+# Capability URLs must not be stored in automatic Worker/DO invocation logs.
+# Explicit structured application logs remain enabled.
+[observability.logs]
+enabled = true
+invocation_logs = false

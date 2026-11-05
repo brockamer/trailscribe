@@ -14,7 +14,7 @@
 
 https://github.com/brockamer/trailscribe/issues/152
 
-Status: native implementation authorized; offline validation in progress. Keep calls disabled until the account checks and authorized live validation in Task 9 pass.
+Status: native offline implementation complete. Tasks 1–8 and the offline portion of Task 9 are verified: 825 unit tests, 18 Workers storage tests, typecheck, lint, formatting and a staging dry-run build pass. Independent review findings are fixed. Account setup, live acceptance and activation remain pending. Keep calls disabled until the account checks and authorized live validation in Task 9 pass.
 
 ## Global Constraints
 

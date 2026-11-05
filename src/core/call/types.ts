@@ -72,6 +72,9 @@ export interface CallRecord extends CallRequest {
   quote?: DestinationQuote;
   script?: string;
   sid?: string;
+  hadCallSid?: boolean;
+  terminalStatus?: string;
+  statusObservedAt?: number;
   token?: string;
   tokenHash?: string;
   mediaToken?: string;

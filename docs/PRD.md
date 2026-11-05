@@ -610,7 +610,7 @@ For alignment only — each phase gets its own PRD/plan when promoted to In Prog
 4. **#300 — Track notes (Medium).** Bring field notes into tracking workflows.
 5. **#285 — Outbound-media design (Medium).** Design useful images, voice and maps for the device from the passed satellite probes. This is design only and has no blanket dependency on the remaining paired-phone probes.
 
-The 2026-11-04 roadmap amendment introduced no runtime services, package dependencies, env vars or cost ceilings. The subsequent 2026-11-05 call design approval authorizes the scope documented in D13; its disabled implementation is under offline validation. No release dates or new milestones were set. Implementation follows approved designs and any required PRD amendments. The ≤320-char reply contract, 160-char paging, existing budgets and security rules remain in force.
+The 2026-11-04 roadmap amendment introduced no runtime services, package dependencies, env vars or cost ceilings. The subsequent 2026-11-05 call design approval authorizes the scope documented in D13; its disabled implementation has passed offline validation and awaits account setup and live acceptance. No release dates or new milestones were set. Implementation follows approved designs and any required PRD amendments. The ≤320-char reply contract, 160-char paging, existing budgets and security rules remain in force.
 
 ### Backlog and gates
 

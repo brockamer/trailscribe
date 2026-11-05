@@ -4,7 +4,7 @@
 
 https://github.com/brockamer/trailscribe/issues/152
 
-Status: draft for operator review, 2026-11-05. No implementation or paid service setup authorized by this document. PRD amendments require sign-off before implementation.
+Status: design approved by the operator in conversation on 2026-11-05, including the listed cost, infrastructure, retention and private-runtime-data proposals. Implementation plan review follows. Paid service setup and live calls still require specific authorization. PRD amendment D13 records this approval.
 
 ## Intent and agreed behavior
 
@@ -26,7 +26,7 @@ The provider must inspect incoming sound for human/machine detection. This is a 
 2. **Telnyx with pre-generated audio.** Lower published component rates, but destination charges and recovery semantics require separate verification. Not selected.
 3. **Live audio streaming.** Adds a live connection and failure modes without improving this one-way workflow. Not selected.
 
-The infrastructure proposal below is the author's recommendation, not an operator decision. A call-specific coordinator avoids a broad ledger/context migration. KV-only checkpoints cannot atomically claim a concurrent command. D1 plus a scheduler is another option but adds coordination machinery with no demonstrated benefit here.
+The operator approved the infrastructure proposal below on 2026-11-05. A call-specific coordinator avoids a broad ledger/context migration. KV-only checkpoints cannot atomically claim a concurrent command. D1 plus a scheduler is another option but adds coordination machinery with no demonstrated benefit here.
 
 ## Command and message preparation (proposed)
 
@@ -114,9 +114,13 @@ Before real calls, verify applicable provider terms and US automated/artificial-
 - Privacy: no guide, script, receipt, phone number or samples in repository artifacts/logs; cleanup after success and failure.
 - Recorded provider fixtures and authorized end-to-end probes establish actual API contracts. Do not rely solely on mocked happy paths.
 
-## Remaining operator decisions
+## Approval and setup prerequisites
 
-Approve or revise: $0.50 target/$1 maximum and $5 daily limit; one outstanding attempt; 24-hour event freshness; private runtime upload of the guide; machine detection without response capture; infrastructure/retention choices. Provider account inspection must settle credit rates/model access. These are explicit unresolved inputs, not implementation authorization.
+Approved 2026-11-05: $0.50 target/$1 maximum and $5 daily limit; one outstanding attempt; 24-hour event freshness; private runtime upload of the guide; machine detection without response capture; infrastructure/retention choices. Provider account inspection must settle credit rates/model access. Account entitlements and exact rate inputs remain setup prerequisites. Implementation follows review of the linked plan.
+
+## Planning
+
+[Implementation plan](../plans/2026-11-05-one-way-call.md).
 
 ## Sources checked 2026-11-05
 

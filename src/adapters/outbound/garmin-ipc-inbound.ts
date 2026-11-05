@@ -37,6 +37,7 @@ export class IpcInboundError extends Error {
 interface SendReplyOpts {
   /** Idempotency key of the message this reply answers; logged on the send lines (#319). */
   key?: string;
+  retryPolicy?: "default" | "none";
   /**
    * Sleep helper, injectable for tests. Defaults to a real `setTimeout` Promise.
    */
@@ -120,7 +121,7 @@ export async function sendReply(
 
   let count = 0;
   for (const message of messages) {
-    await sendOne(url, imei, message, env, delay, opts.key);
+    await sendOne(url, imei, message, env, delay, opts.key, opts.retryPolicy === "none");
     count += 1;
     // The only server-side record of what the device received (#249): lets a
     // "the link was wrong" report be checked against the Worker.
@@ -144,6 +145,7 @@ async function sendOne(
   env: Env,
   delay: (ms: number) => Promise<void>,
   key?: string,
+  noRetry = false,
 ): Promise<void> {
   const body: IpcMessageBody = {
     Messages: [
@@ -165,7 +167,7 @@ async function sendOne(
   };
 
   let lastErr: IpcInboundError | undefined;
-  for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
+  for (let attempt = 0; attempt <= (noRetry ? 0 : RETRY_DELAYS_MS.length); attempt += 1) {
     if (attempt > 0) {
       await delay(RETRY_DELAYS_MS[attempt - 1]);
     }

@@ -2,7 +2,7 @@ import type { Env } from "../env.js";
 import { appendCostSuffix } from "../env.js";
 import type { CommandResult } from "./types.js";
 import { buildReply } from "./reply.js";
-import { monthlyTotals } from "./ledger.js";
+import { combinedMonthlyTotals } from "./call/accounting.js";
 import { markCompleted, withCheckpoint } from "./idempotency.js";
 import { deliver } from "../adapters/outbound/deliver.js";
 import { log } from "../adapters/logging/worker-logs.js";
@@ -46,12 +46,13 @@ export async function deliverCommandResult(
   // save the KV round-trip on every reply. Both callers (the Garmin request and
   // the provider callback) record the command's spend before they get here, so
   // the read sees the total including that spend.
-  const costUsdMtd = appendCostSuffix(env) ? (await monthlyTotals(env)).usd_cost : undefined;
+  const cost = appendCostSuffix(env) ? await combinedMonthlyTotals(env) : undefined;
   const pages = buildReply({
     body: result.body,
     journalUrl: result.journalUrl,
     links: result.links,
-    costUsdMtd,
+    costUsdMtd: cost?.usd,
+    costEstimated: cost?.estimated,
     env,
   });
   const ok = await sendPagesWithCheckpoint(env, idemKey, imei, pages);

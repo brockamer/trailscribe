@@ -1,5 +1,6 @@
 import type { Env } from "../env.js";
 import { dailyTokenBudget } from "../env.js";
+import { readCallTotals } from "./call/client.js";
 import { dailyTotals } from "./ledger.js";
 
 /**
@@ -45,7 +46,8 @@ export async function checkBudget(env: Env, estimated: number): Promise<BudgetCh
     return { allowed: true, remaining: Number.POSITIVE_INFINITY };
   }
   const today = await dailyTotals(env);
-  const used = today.prompt_tokens + today.completion_tokens;
+  const calls = await readCallTotals(new Date().toISOString().slice(0, 10), env);
+  const used = today.prompt_tokens + today.completion_tokens + calls.tokens;
   const remaining = budget - used;
   return { allowed: remaining >= estimated, remaining };
 }

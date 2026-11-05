@@ -19,7 +19,8 @@
     "format:all": "prettier --write .",
     "format:check": "prettier --check .",
     "deploy:staging": "wrangler deploy --env staging",
-    "deploy:prod": "wrangler deploy --env production"
+    "deploy:prod": "wrangler deploy --env production",
+    "test:call-workers": "vitest run --config vitest.call-workers.config.ts"
   },
   "engines": {
     "node": ">=22.12.0"

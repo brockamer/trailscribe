@@ -194,6 +194,8 @@ plans/                          # per-milestone sprint plans (none active; all a
 
 ## Workflow
 
+- **2026-11-05 — #152 implementation:** native implementation authorized under PRD D13. Call code remains disabled pending account verification, infrastructure provisioning and authorized staging/live acceptance; see `docs/call-setup.md`. Private populated guides belong only in ignored `data/private/`, never GitHub.
+
 - **jared** manages the board: https://github.com/users/brockamer/projects/3 (see `docs/project-board.md`).
 - Active arc (approved 2026-11-04): Up Next is ordered #152, #301, #272, #300, #285. #152 authorizes design of a one-way real phone call that speaks supplied text using ElevenLabs; no recipient listening or transcription. Providers, costs and implementation need later sign-off. #285 designs useful outbound media and does not wait on the remaining phone probes; #303 designs incoming phone photos/voice and remains blocked by #284. No calls or feature implementation are authorized by this roadmap cleanup.
 - Backlog: #284 High while the paired phone is unavailable; #153/#259 Medium for concrete duplicate-prevention requirements (pull a prerequisite if the call design needs it; the full storage epic is not a design gate); #281 Medium pending an unresolved cross-project operator-surface decision; #275 Low, to ride image work; #246 Low, video deferred; #289/#297 Low maintenance. #155/#154/#99 Low; migrations follow concrete requirements, with no fixed #155 → #153 → #154 sequence. `monthlyTotals` reads one monthly KV rollup key, and #272 provider-credit alerts do not require D1. `!snap`/`!snapimg` (#150) remains closed as not planned. The Up Next column is kept in work order, so a bare `/jared:jared-start` picks the next item.

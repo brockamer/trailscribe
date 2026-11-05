@@ -8,6 +8,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: ["tests/**/*.test.ts"],
+    exclude: ["tests/**/*.workers.test.ts", "node_modules/**"],
     globals: true,
     environment: "node",
   },

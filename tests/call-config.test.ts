@@ -52,3 +52,14 @@ it.each([
 ])("rejects invalid enabled configuration", (changes) =>
   expect(() => parseCallConfig({ ...callBindings(), ...changes })).toThrow(),
 );
+
+it("enabled Worker health fails closed without call infrastructure", async () => {
+  const { checkEnv } = await import("../src/env.js");
+  const { makeTestEnv } = await import("./helpers/env.js");
+  const result = checkEnv(makeTestEnv({ ...callBindings() }));
+  expect(result.ok).toBe(false);
+  if (!result.ok)
+    expect(result.problems.map((x) => x.variable)).toEqual(
+      expect.arrayContaining(["TS_CALLS", "TS_CALL_AUDIO"]),
+    );
+});

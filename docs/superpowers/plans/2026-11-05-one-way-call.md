@@ -14,7 +14,7 @@
 
 https://github.com/brockamer/trailscribe/issues/152
 
-Status: plan ready for operator review. No implementation started. Keep calls disabled until the account checks and authorized live validation in Task 9 pass.
+Status: native implementation authorized; offline validation in progress. Keep calls disabled until the account checks and authorized live validation in Task 9 pass.
 
 ## Global Constraints
 

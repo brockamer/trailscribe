@@ -89,3 +89,11 @@ describe("checkBudget — gating logic", () => {
     expect(ESTIMATED_POST_TOKENS).toBe(1100);
   });
 });
+
+test("call token reservations reduce the existing command budget", async () => {
+  env.TS_CALLS = {
+    idFromName: () => ({}),
+    get: () => ({ fetch: async () => Response.json({ tokens: 700 }) }),
+  } as unknown as DurableObjectNamespace;
+  expect(await checkBudget(env, 400)).toEqual({ allowed: false, remaining: 300 });
+});

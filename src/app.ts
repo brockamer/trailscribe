@@ -1,3 +1,5 @@
+import { registerCallRoutes } from "./call-routes.js";
+import { admitCall } from "./core/call/client.js";
 import { Hono } from "hono";
 import type { Env, EnvProblem } from "./env.js";
 import {
@@ -144,6 +146,7 @@ export function logEnvInvalid(path: string, problems: EnvProblem[]): void {
  */
 export function makeApp() {
   const app = new Hono<{ Bindings: Env }>();
+  registerCallRoutes(app);
 
   app.get("/", (c) => c.text("TrailScribe α-MVP (Phase 0)"));
 
@@ -203,7 +206,7 @@ export function makeApp() {
         event: "bad_json",
         level: "warn",
         bodyBytes: rawBody.length,
-        rawBodySample: rawBody.slice(0, 1024),
+        rawBodySample: "[omitted: malformed JSON]",
       });
       return c.text("ok", 200);
     }
@@ -228,7 +231,13 @@ export function makeApp() {
       eventsLength: Array.isArray((body as { Events?: unknown })?.Events)
         ? (body as { Events: unknown[] }).Events.length
         : null,
-      rawBodySample: rawBody.slice(0, 1024),
+      rawBodySample:
+        Array.isArray((body as GarminEnvelope)?.Events) &&
+        (body as GarminEnvelope).Events.some(
+          (e) => typeof e?.freeText === "string" && /^!call(?:\s|$)/i.test(e.freeText.trim()),
+        )
+          ? "[omitted: private call]"
+          : rawBody.slice(0, 1024),
     });
 
     // Env gate (#212). A malformed secret (a newline-damaged IMEI_ALLOWLIST, a
@@ -326,6 +335,42 @@ async function handleEvent(
 
   if (event.mediaBytes || event.mediaId || event.mediaType || event.transcription) {
     logMediaEvent(event, key);
+  }
+
+  if (event.messageCode === 3 && /^!call(?:\s|$)/i.test((event.freeText ?? "").trim())) {
+    const command = parseCommand(event.freeText ?? "");
+    if (env.CALL_ENABLED !== "true" || command?.type !== "call") {
+      await sendPagesWithCheckpoint(
+        env,
+        key,
+        event.imei,
+        buildReply({
+          body:
+            env.CALL_ENABLED === "true"
+              ? "Use !call <US number> <note>."
+              : "Calls are not available.",
+          env,
+        }),
+      );
+      return;
+    }
+    try {
+      await admitCall(
+        {
+          key,
+          imei: event.imei,
+          eventAt: event.timeStamp,
+          receivedAt: Date.now(),
+          number: command.number,
+          note: command.note,
+        },
+        env,
+      );
+      log({ event: "call_admitted", key });
+    } catch {
+      log({ event: "call_admission_failed", level: "error", key });
+    }
+    return;
   }
 
   const existing = await readRecord(env, key);

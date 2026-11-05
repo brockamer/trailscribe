@@ -506,7 +506,7 @@ The LLM column is the original α estimate. Measured on Opus 5.5 (2026-09-30, #2
 
 ### Approved 2026-11-05 — D13: One-way phone messages (#152)
 
-The operator approved the [one-way call design](superpowers/specs/2026-11-05-one-way-call-design.md). This is approved scope, not shipped behavior. The [implementation plan](superpowers/plans/2026-11-05-one-way-call.md) follows for review.
+The operator approved the [one-way call design](superpowers/specs/2026-11-05-one-way-call-design.md). This is approved scope, not shipped behavior. Native execution of the [implementation plan](superpowers/plans/2026-11-05-one-way-call.md) is authorized; activation remains gated by [call setup](call-setup.md).
 
 - `!call <number> <note>` expands the supplied note into natural speech without inventing facts. Accept ordinary US geographic/mobile and toll-free numbers without a contact allowlist; validate country, not merely the +1 prefix. No recipient conversation, recording or transcription. Machine detection may inspect sound only to distinguish a human from voicemail and detect the greeting end.
 - Generate audio with ElevenLabs before dialing through Twilio. Use the configured existing voice; record a replacement clone as a later operator setup task. Include an automated-message introduction. Maximum audio is 180 seconds including the introduction; a 2,400-character script cap is an additional preparation bound, not a duration estimate. Leave the message on voicemail where detection permits it.
@@ -610,7 +610,7 @@ For alignment only — each phase gets its own PRD/plan when promoted to In Prog
 4. **#300 — Track notes (Medium).** Bring field notes into tracking workflows.
 5. **#285 — Outbound-media design (Medium).** Design useful images, voice and maps for the device from the passed satellite probes. This is design only and has no blanket dependency on the remaining paired-phone probes.
 
-The 2026-11-04 roadmap amendment introduced no runtime services, package dependencies, env vars or cost ceilings. The subsequent 2026-11-05 call design approval authorizes the scope documented in D13; it is not yet implemented. No release dates or new milestones were set. Implementation follows approved designs and any required PRD amendments. The ≤320-char reply contract, 160-char paging, existing budgets and security rules remain in force.
+The 2026-11-04 roadmap amendment introduced no runtime services, package dependencies, env vars or cost ceilings. The subsequent 2026-11-05 call design approval authorizes the scope documented in D13; its disabled implementation is under offline validation. No release dates or new milestones were set. Implementation follows approved designs and any required PRD amendments. The ≤320-char reply contract, 160-char paging, existing budgets and security rules remain in force.
 
 ### Backlog and gates
 

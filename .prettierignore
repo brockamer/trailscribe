@@ -5,3 +5,7 @@ materials
 dist
 coverage
 *.log
+
+# Local execution artifacts and private operator data
+.superpowers/
+data/private/

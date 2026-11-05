@@ -55,3 +55,35 @@ export interface DestinationQuote {
   detectionUsd: number;
   verifiedAt: number;
 }
+
+export interface CallRecord extends CallRequest {
+  stage: CallStage;
+  step: "preflight" | "script" | "audio" | "dial" | "monitor" | "done";
+  claimed: boolean;
+  generation: number;
+  deadline: number;
+  day: string;
+  reservation: number;
+  tokenReservation?: number;
+  priceCheckAt?: number;
+  priceChecks?: number;
+  outcome?: CallOutcome;
+  reason?: string;
+  quote?: DestinationQuote;
+  script?: string;
+  sid?: string;
+  token?: string;
+  tokenHash?: string;
+  mediaToken?: string;
+  audioKey?: string;
+  detection?: string;
+  sequenceFinished?: boolean;
+  twimlClaimed?: boolean;
+  terminalAt?: number;
+  costs: Record<string, UsageCost>;
+  replyClaims?: boolean[];
+  replySent?: boolean[];
+  reported?: boolean;
+  monitorAttempt?: number;
+  accounted?: CallTotals;
+}

@@ -56,6 +56,8 @@ export class LLMError extends Error {
 }
 
 export interface ChatCompletionArgs {
+  retryPolicy?: "default" | "none";
+  signal?: AbortSignal;
   req: ChatCompletionRequest;
   env: Env;
   /** Names the caller in the `llm_finish_reason` log line (e.g. `brief`, `narrative_post`). */
@@ -112,7 +114,7 @@ export async function chatCompletion(args: ChatCompletionArgs): Promise<ChatComp
 async function runCompletion(args: ChatCompletionArgs): Promise<ChatCompletionResponse> {
   const first = await postWithRetry(args);
   logFinish(args, first, 1);
-  if (!isEmptyFilter(first)) return first;
+  if (args.retryPolicy === "none" || !isEmptyFilter(first)) return first;
 
   const second = await postWithRetry(args);
   logFinish(args, second, 2);
@@ -161,12 +163,18 @@ async function postWithRetry(args: ChatCompletionArgs): Promise<ChatCompletionRe
   const headers = buildHeaders(env);
   const init: RequestInit = {
     method: "POST",
+    signal: args.signal,
+    ...(args.retryPolicy === "none" ? { redirect: "manual" as const } : {}),
     headers,
     body: JSON.stringify(req),
   };
 
   let lastErr: LLMError | undefined;
-  for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt += 1) {
+  for (
+    let attempt = 0;
+    attempt <= (args.retryPolicy === "none" ? 0 : RETRY_DELAYS_MS.length);
+    attempt += 1
+  ) {
     if (attempt > 0) {
       await delay(RETRY_DELAYS_MS[attempt - 1]);
     }

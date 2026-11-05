@@ -220,7 +220,12 @@ export function checkEnv(env: unknown): EnvCheck {
   }
 
   try {
-    parseCallConfig(raw as CallBindings);
+    const call = parseCallConfig(raw as CallBindings);
+    if (call) {
+      for (const variable of ["TS_CALLS", "TS_CALL_AUDIO"]) {
+        if (!raw[variable]) problems.push({ variable, rule: "required_for_calls" });
+      }
+    }
   } catch (error) {
     for (const variable of (error as Error).message.split(", ")) {
       problems.push({ variable, rule: "invalid_call_config" });

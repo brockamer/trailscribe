@@ -24,3 +24,5 @@ export default {
 } satisfies ExportedHandler<Env>;
 
 export { makeApp };
+
+export { CallCoordinator } from "./core/call/coordinator.js";

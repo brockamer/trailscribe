@@ -97,3 +97,7 @@ Each message that TrailScribe sends is recorded in the Worker log as a `reply_se
 - **Daily token budget.** LLM-bearing commands (`!post`, `!postimg`, `!brief`, `!ai`, `!camp`) honor `DAILY_TOKEN_BUDGET=50000`. When exceeded, the command short-circuits with a canned cap message rather than burning more spend.
 - **No-GPS-fix path.** Location-dependent commands (`!where`, `!weather`, location enrichment for `!post`/`!mail`/`!share`/`!blast`/`!drop`) accept `undefined` lat/lon and degrade gracefully — typically replying `Need GPS fix — try again outdoors.` rather than guessing.
 - **SOS goes through Garmin native, not TrailScribe.** Emergency declarations bypass the Worker entirely and route to IERCC/GEOS.
+
+## Phone messages (disabled pending activation)
+
+`!call 2025550123 arriving Sunday` expands a note and attempts one US phone call using the configured voice. It does not listen or record. See [call setup](call-setup.md) for private style configuration, costs, conservative results and the activation gate.

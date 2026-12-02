@@ -362,9 +362,19 @@ function oneLine(s: string): string {
   return s.replace(/[\r\n\u0085\u2028\u2029]+/g, " ");
 }
 
-/** The YAML double-quoted form of `s`. The caller handles line breaks. */
+/**
+ * Characters YAML forbids in a double-quoted scalar (#322). Psych rejects them,
+ * and Jekyll 3.10 then drops the whole front matter (title, date, location)
+ * without failing the build, so the post's URL moves on the next rebuild.
+ */
+const YAML_FORBIDDEN =
+  // eslint-disable-next-line no-control-regex -- these control characters are what the regex removes
+  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u0084\u0086-\u009f\ufffe\uffff]/g;
+
+/** The YAML double-quoted form of `s`, without forbidden characters. The caller handles line breaks. */
 function yamlQuoted(s: string): string {
-  return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  const clean = s.replace(YAML_FORBIDDEN, "");
+  return `"${clean.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
 /**

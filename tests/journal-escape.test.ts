@@ -44,7 +44,11 @@ function decodeUtf8(b64: string): string {
   return new TextDecoder().decode(bytes);
 }
 
-/** Split a post the way Jekyll 3.10 does: front matter ends at the first `---` line. */
+/**
+ * Split a post into front matter and body, close to Jekyll 3.10's regex. It is
+ * stricter than Jekyll: JavaScript's `^` in multiline mode also matches after
+ * `\r`, U+2028 and U+2029, and a `...` terminator is not accepted.
+ */
 function split(md: string): { front: string; body: string } {
   const m = /^(---\s*\n[\s\S]*?\n?)^(---\s*$\n?)/m.exec(md);
   if (!m) throw new Error("no front matter");
@@ -136,6 +140,7 @@ async function renderAllThree(
     },
     endLat: 34.0269,
     endLon: -118.7603,
+    startPlace: placeName,
     endPlace: placeName,
     posts: [{ title: text.linkTitle, url: "https://example.test/2026/05/02/p.html" }],
   });
@@ -246,8 +251,8 @@ describe("generated text is inert in every renderer (#322)", () => {
     expect(split(track).body).not.toMatch(/^---$/m);
   });
 
-  test("place and weather escape < (post-meta.html prints them unescaped)", async () => {
-    const { post } = await renderAllThree(env, {
+  test("place and weather escape < in all three renderers (post-meta.html prints them unescaped)", async () => {
+    const { post, image, track } = await renderAllThree(env, {
       title: "t",
       haiku: "a\nb\nc",
       body: "x",
@@ -255,9 +260,53 @@ describe("generated text is inert in every renderer (#322)", () => {
       placeName: "Lake <script>alert(1)</script>",
       weather: "Wind <b>40</b> km/h",
     });
-    const { front } = split(post);
-    expect(front).toContain('place: "Lake &lt;script>alert(1)&lt;/script>"');
-    expect(front).toContain('weather: "Wind &lt;b>40&lt;/b> km/h"');
+    for (const md of [post, image, track]) {
+      expect(split(md).front).toContain('weather: "Wind &lt;b>40&lt;/b> km/h"');
+    }
+    expect(split(post).front).toContain('place: "Lake &lt;script>alert(1)&lt;/script>"');
+    expect(split(image).front).toContain('place: "Lake &lt;script>alert(1)&lt;/script>"');
+    expect(split(track).front).toContain('start_place: "Lake &lt;script>alert(1)&lt;/script>"');
+    expect(split(track).front).toContain('end_place: "Lake &lt;script>alert(1)&lt;/script>"');
+  });
+
+  test("U+0085, U+2028 and U+2029 count as line breaks in front-matter values", async () => {
+    const { post, image, track } = await renderAllThree(env, {
+      title: "A\u0085B\u2028C\u2029D",
+      haiku: "a\u2028x\nb\nc",
+      body: "x",
+      linkTitle: "t",
+      placeName: "P\u2029Q",
+    });
+    for (const md of [post, image, track]) {
+      const { front } = split(md);
+      expect(front).toContain('title: "A B C D"');
+      expect(front).not.toMatch(/[\u0085\u2028\u2029]/);
+    }
+    expect(split(image).front).toContain('excerpt: "a x\\nb\\nc"');
+    expect(split(track).front).toContain('start_place: "P Q"');
+  });
+
+  test("YAML-forbidden control characters are removed from front-matter values", async () => {
+    // Psych rejects these in a double-quoted scalar; Jekyll 3.10 then drops the
+    // whole front matter (title, date, location) without failing the build.
+    const ctl = "\u0000\u0007\u000b\u000c\u001b\u007f\u0084\u0086\u009f\ufffe\uffff";
+    const { post, image, track } = await renderAllThree(env, {
+      title: `Bell${ctl} ring\tsoft`,
+      haiku: `a${ctl}\nb\nc`,
+      body: "x",
+      linkTitle: "t",
+      placeName: `P${ctl}[31m`,
+    });
+    for (const md of [post, image, track]) {
+      const { front } = split(md);
+      expect(front).toContain('title: "Bell ring\tsoft"');
+      expect(front).not.toMatch(
+        // eslint-disable-next-line no-control-regex -- the test looks for exactly these control characters
+        /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u0084\u0086-\u009f\ufffe\uffff]/,
+      );
+    }
+    expect(split(image).front).toContain('excerpt: "a\\nb\\nc"');
+    expect(split(post).front).toContain('place: "P[31m"');
   });
 
   test("ordinary text renders exactly as before, in all three renderers", async () => {

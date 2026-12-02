@@ -16,6 +16,7 @@ import {
   markFailed,
 } from "./core/idempotency.js";
 import { log } from "./adapters/logging/worker-logs.js";
+import { makeProviderWatch } from "./core/credit-alerts.js";
 import { jobBlocksRedelivery } from "./core/jobs.js";
 import { parseCommand, usageHint } from "./core/grammar.js";
 import { isDeferred, orchestrate } from "./core/orchestrator.js";
@@ -195,8 +196,9 @@ export function makeApp() {
 
     const allow = imeiAllowSet(c.env);
     const origin = new URL(c.req.url).origin;
+    const waitUntil = requestWaitUntil(c);
     for (const event of body.Events) {
-      await handleEvent(event, c.env, allow, origin);
+      await handleEvent(event, c.env, allow, origin, waitUntil);
     }
 
     return c.text("ok", 200);
@@ -219,11 +221,29 @@ export function makeApp() {
   return app;
 }
 
+/**
+ * The request's `waitUntil`, bound to its execution context, or undefined when
+ * there is none (tests, scripts). Hono 4.12's `executionCtx` getter throws when
+ * absent. The returned function calls `waitUntil` as a method: workerd throws
+ * "Illegal invocation" on a detached reference.
+ */
+function requestWaitUntil(c: {
+  readonly executionCtx: ExecutionContext;
+}): ((p: Promise<unknown>) => void) | undefined {
+  try {
+    const ctx = c.executionCtx;
+    return ctx ? (p) => ctx.waitUntil(p) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function handleEvent(
   incoming: GarminEvent,
   env: Env,
   allow: Set<string>,
   origin: string,
+  waitUntil?: (p: Promise<unknown>) => void,
 ): Promise<void> {
   const sender = incoming.imei ? resolveSenderImei(incoming.imei, allow) : null;
   if (!sender) {
@@ -243,6 +263,7 @@ async function handleEvent(
     });
   }
 
+  const watch = waitUntil ? makeProviderWatch(env, waitUntil) : undefined;
   const key = await idempotencyKey(event);
 
   if (event.mediaBytes || event.mediaId || event.mediaType || event.transcription) {
@@ -346,7 +367,7 @@ async function handleEvent(
     } else if (event.messageCode === 12) {
       await safeOrchestrate(
         "stop_track_handler",
-        () => handleStopTrack(event, env, key),
+        () => handleStopTrack(event, env, key, watch),
         env,
         key,
         event.imei,
@@ -458,6 +479,7 @@ async function handleEvent(
       timeStamp: event.timeStamp,
       idemKey: key,
       origin,
+      watch,
     });
     log({
       event: "orchestrate_ok",

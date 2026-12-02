@@ -672,6 +672,51 @@ describe("handleStopTrack — end to end", () => {
     expect(reply.length).toBeLessThanOrEqual(160);
   });
 
+  test("handleStopTrack passes its watch to generateTrackNarrative", async () => {
+    const env = makeTestEnv();
+    const imei = "300052030374220";
+    await seedSessionStart(env, imei, Date.parse("2026-09-12T12:01:00Z"));
+    await recordTrackInterval(env, imei, 14400);
+    const ping = (iso: string, lat: number, velocityKmh: number) => ({
+      t: Date.parse(iso),
+      lat,
+      lon: -118.0,
+      alt: 10,
+      velocityKmh,
+      courseDeg: 0,
+      validFix: true,
+    });
+    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue("<kml/>");
+    vi.spyOn(mapshareMod, "parsePings").mockReturnValue([
+      ping("2026-09-12T12:01:00Z", 34.0, 0),
+      ping("2026-09-12T12:03:00Z", 34.0002545, 3),
+      ping("2026-09-12T12:16:00Z", 34.000509, 3),
+    ]);
+    vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
+    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Fog, 15°C");
+    const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
+      title: "Fog",
+      haiku: "a\nb\nc",
+      body: "B",
+      usage: { prompt_tokens: 100, completion_tokens: 50 },
+    });
+    vi.spyOn(publishMod, "publishTrackPost").mockResolvedValue({
+      url: "https://example.test/fog",
+      path: "_posts/fog.md",
+      sha: "abc",
+    });
+    const watch = { creditError: vi.fn(), success: vi.fn() };
+
+    await handleStopTrack(
+      { imei, messageCode: 12, timeStamp: Date.parse("2026-09-12T12:16:00Z") },
+      env,
+      "idem-watch",
+      watch,
+    );
+
+    expect(narrativeSpy.mock.calls[0][0].watch).toBe(watch);
+  });
+
   test("worst-case URL + under-sampled note: every page fits and the URL arrives whole (#249)", async () => {
     // Before #249 this reply was one 184-char string; sendReply's length guard
     // threw after the post was committed, so the device got nothing at all.

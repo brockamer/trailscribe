@@ -98,6 +98,7 @@ export async function startPostImg(
   try {
     narrative = await withCheckpoint(env, idemKey, "narrative", () =>
       generateNarrative({
+        watch: ctx.watch,
         note: cmd.caption,
         lat,
         lon,
@@ -157,6 +158,7 @@ export async function startPostImg(
   let predictionId: string;
   try {
     const created = await createPrediction({
+      watch: ctx.watch,
       prompt: imagePrompt,
       resolution: "2 MP",
       webhookUrl: `${ctx.origin}/replicate/callback?key=${encodeURIComponent(idemKey)}`,

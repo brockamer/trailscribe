@@ -72,6 +72,7 @@ export async function handleBrief(
   try {
     result = await withCheckpoint(env, idemKey, "brief", async () => {
       const completion = await chatCompletion({
+        watch: ctx.watch,
         req: {
           model: env.LLM_MODEL,
           messages: [

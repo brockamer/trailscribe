@@ -6,7 +6,9 @@ export function makeExecCtx(): {
 } {
   const tasks: Promise<unknown>[] = [];
   const ctx = {
-    waitUntil: (p: Promise<unknown>) => {
+    // Like workerd: a detached call (`const w = ctx.waitUntil; w(p)`) throws.
+    waitUntil(this: unknown, p: Promise<unknown>) {
+      if (this !== ctx) throw new TypeError("Illegal invocation");
       tasks.push(p);
     },
     passThroughOnException: () => undefined,

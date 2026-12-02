@@ -82,7 +82,7 @@ def fileent(name="src/a.ts", patch="@@ -1,2 +1,3 @@\n context\n-old\n+new line",
     return f
 
 
-def pr_event(title="Add a feature", body="Does things.", ref="feature-x", author=OP, sender=OP, action="opened"):
+def pr_event(title="Add a feature", body="Does things.", ref="feature-x", author=OP, sender=OP, action="opened", head_repo=REPO):
     return {
         "action": action,
         "sender": {"login": sender},
@@ -92,7 +92,7 @@ def pr_event(title="Add a feature", body="Does things.", ref="feature-x", author
             "body": body,
             "html_url": f"https://github.com/{REPO}/pull/7",
             "user": {"login": author},
-            "head": {"ref": ref},
+            "head": {"ref": ref, "repo": {"full_name": head_repo} if head_repo else None},
         },
     }
 
@@ -307,12 +307,36 @@ class PullRequests(Base):
         self.assertEqual(self.pr(commits=[commit(sha=f"c{i}") for i in range(249)]), PASS)
         self.assertEqual(self.pr(files=[fileent(name=f"f{i}.ts") for i in range(3000)]), STOP)
 
-    def test_github_and_claude_paths_from_a_judged_login(self):
-        for name in (".github/workflows/x.yml", ".claude/settings.json", ".GitHub/terms-check/check.py"):
+    def test_the_checks_own_files_and_claude_from_a_judged_login(self):
+        for name in (".claude/settings.json", ".GitHub/terms-check/check.py", ".github/terms-check/test_check.py",
+                     ".github/workflows/terms-check.yml", ".GITHUB/Workflows/Terms-Check.yml", "/.github/terms-check/x",
+                     ".github/workflows/terms-check.yaml", ".github\\terms-check\\check.py", ".CLAUDE/x"):
             self.assertEqual(self.pr(files=[fileent(name=name)]), CHANGES, name)
+        # a rename out of, or into, the check's own files is caught by the previous name too
+        self.assertEqual(self.pr(files=[fileent(name="old.py", previous_filename=".github/terms-check/check.py")]), CHANGES)
+        self.assertEqual(self.pr(files=[fileent(name=".github/terms-check/new.py", previous_filename="src/a.py")]), CHANGES)
         self.posts.clear()
         self.assertEqual(self.pr(files=[fileent(name="docs/.github-notes.md"), fileent(name="src/.claude.ts")]), PASS)
         self.assertEqual(self.posts, [])
+
+    def test_other_github_paths_from_a_judged_login_are_judged_on_content(self):
+        for name in (".github/workflows/deploy-cloudflare.yml", ".github/workflows/ci.yml", ".github/dependabot.yml",
+                     ".github/workflows/terms-check.yml.bak", ".github/terms-checker/x.py"):
+            self.assertEqual(self.pr(files=[fileent(name=name)]), PASS, name)
+            self.assertEqual(self.pr(files=[fileent(name=name, patch=f"@@ -0,0 +1 @@\n+{CANARY}")]), STOP, name)
+
+    def test_a_judged_logins_pr_from_a_fork_keeps_the_full_guard(self):
+        deploy = [fileent(name=".github/workflows/deploy-cloudflare.yml")]
+        for head_repo in ("someone/trailscribe-fork", None):  # a fork, or a fork since deleted
+            ev = pr_event(head_repo=head_repo)
+            self.assertEqual(self.run_check("pull_request_target", ev, FakeApi(pr_routes(ev, files=deploy))), CHANGES, head_repo)
+        ev = pr_event(head_repo="someone/fork")
+        self.assertEqual(self.run_check("pull_request_target", ev, FakeApi(pr_routes(ev))), PASS)
+
+    def test_a_strangers_deploy_workflow_change_is_still_a_stop(self):
+        ev = pr_event(author="stranger", sender="stranger")
+        deploy = [fileent(name=".github/workflows/deploy-cloudflare.yml")]
+        self.assertEqual(self.run_check("pull_request_target", ev, FakeApi(pr_routes(ev, files=deploy))), CHANGES)
 
     def test_github_path_from_a_stranger_is_a_stop_without_touching_the_terms(self):
         ev = pr_event(author="stranger", sender="stranger")
@@ -336,8 +360,8 @@ class PullRequests(Base):
 
     def test_a_merge_commit_touching_github_does_not_make_the_pr_red_when_the_net_diff_does_not(self):
         merge = commit(sha="mg")
-        self.assertEqual(self.pr(commits=[merge], files=[fileent()], commit_files={"mg": [fileent(name=".github/workflows/x.yml")]}), PASS)
-        self.assertEqual(self.pr(commits=[merge], files=[fileent(name=".github/workflows/x.yml")]), CHANGES)
+        self.assertEqual(self.pr(commits=[merge], files=[fileent()], commit_files={"mg": [fileent(name=".github/terms-check/x.py")]}), PASS)
+        self.assertEqual(self.pr(commits=[merge], files=[fileent(name=".github/terms-check/x.py")]), CHANGES)
 
     def test_a_strangers_github_path_is_found_past_the_first_page_of_files(self):
         ev = pr_event(author="stranger", sender="stranger")

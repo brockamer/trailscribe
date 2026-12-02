@@ -14,7 +14,7 @@ Invalid base64 or text that is not UTF-8 is a stop. NTFY_TOPIC is a plain secret
 PUBLIC-LOG RULE. The whole run prints exactly one line to stdout and nothing to stderr:
     private-terms: pass
     private-terms: stop
-    private-terms: stop (changes the checks; needs the operator)      (only for a pull request touching .github/ or .claude/)
+    private-terms: stop (changes the checks; needs the operator)      (the path guard: see WHO IS JUDGED)
 Exit 0 for pass, 1 for stop. Any exception, API error, partial read or misconfiguration is a stop; its message and traceback
 are never printed, because an HTTP error can carry a URL with a branch name and a traceback can carry text. The event is read
 from GITHUB_EVENT_PATH; no event text is ever put in the workflow's run:, env: or with: (Actions echoes those into the log).
@@ -22,8 +22,14 @@ from GITHUB_EVENT_PATH; no event text is ever put in the workflow's run:, env: o
 WHO IS JUDGED. Decided here, not by a job-level `if:`. Content counts when its author is in TERMS_CHECK_LOGINS. Anything else
 gives the same single "pass" line as a clean scan, with no comparison against the terms, so a stranger cannot test guesses.
 Exceptions, each deliberate:
-- A pull request touching .github/ or .claude/ is a stop whoever wrote it, so a stranger's fork PR cannot change the check and
-  get a green required check. The path guard reads only the PR's file list; it never loads or compares terms for a stranger.
+- The path guard. A stranger's pull request touching .github/ or .claude/ is a stop, so a stranger's fork PR cannot change the
+  checks and get a green required check. The guard reads only the PR's file list; it never loads or compares terms for a
+  stranger. A pull request by any login in TERMS_CHECK_LOGINS (the owner and any listed bot alike), from a branch of this
+  repository, is judged on its content like any other, except that one touching the check's own files
+  (.github/terms-check/, .github/workflows/terms-check.yml or .yaml) or .claude/ is a stop: those still need the operator.
+  Every other .github/ change (deploy and CI workflows) by such a login can go green and merge without the operator. A judged
+  login's pull request from a fork keeps the full guard, because the fork's owner can push to its head. This is a tripwire
+  against an agent editing the check by accident, not a wall: a judged login can already add any workflow.
 - When a judged login edits a stranger's issue, pull request or comment, only the edited text (title and body, or the comment
   body) is judged, and a judged login's label on a stranger's issue is judged: that is the operator's own publication.
 - Commits a judged login pushes onto a stranger's pull request are NOT judged. Commit author and committer emails can be forged
@@ -82,6 +88,9 @@ MAX_REQUESTS = 900  # GitHub allows 1000 an hour to the workflow token; past thi
 MAX_PAGES = 31
 SWEEP_WINDOW = timedelta(hours=26)
 PROTECTED_DIRS = {".github", ".claude"}
+# What still needs the operator when a judged login changes it: the check itself and the agents' own settings.
+CHECK_PATHS = (".github/terms-check/", ".claude/")
+CHECK_FILES = {".github/workflows/terms-check.yml", ".github/workflows/terms-check.yaml"}
 
 
 class Incomplete(RuntimeError):
@@ -132,8 +141,21 @@ def _login(obj):
     return ((obj or {}).get("login") or "").lower() or None
 
 
+def _norm_path(path):
+    return path.replace("\\", "/").lstrip("/").casefold()
+
+
 def _protected(path):
-    return bool(path) and path.replace("\\", "/").lstrip("/").casefold().split("/")[0] in PROTECTED_DIRS
+    """The stranger's path guard: anything under .github/ or .claude/."""
+    return bool(path) and _norm_path(path).split("/")[0] in PROTECTED_DIRS
+
+
+def _changes_the_check(path):
+    """The judged login's path guard: the check's own files and .claude/."""
+    if not path:
+        return False
+    p = _norm_path(path)
+    return p in CHECK_FILES or p.startswith(CHECK_PATHS)
 
 
 def _added_lines(patch):
@@ -259,12 +281,12 @@ class Run:
         raise Incomplete
 
     def _scan_files(self, files, protect):
-        """Diff entries: paths (new and previous) and added lines. With `protect`, a path under .github/ or .claude/ marks the
-        run as one that changes the checks."""
+        """Diff entries: paths (new and previous) and added lines. With `protect`, a path that changes the check itself
+        (`_changes_the_check`) marks the run as one that needs the operator."""
         found = False
         for f in files:
             names = [f.get("filename"), f.get("previous_filename")]
-            if protect and any(_protected(n) for n in names):
+            if protect and any(_changes_the_check(n) for n in names):
                 self.checks_changed = True
             found |= any([self.dirty(n) for n in names])
             patch = f.get("patch")
@@ -343,7 +365,8 @@ class Run:
             commits = self._paged(f"/repos/{self.repo}/pulls/{n}/commits", cap=MAX_PR_COMMITS)
             found |= self._scan_commits(commits, protect=False)  # a merge from main is diffed against its first parent
             found |= self._scan_files(files, protect=True)
-        else:
+        head_repo = (((pr.get("head") or {}).get("repo") or {}).get("full_name") or "").lower()
+        if not author_judged or head_repo != self.repo.lower():  # a stranger, or a head someone else can push to
             self.checks_changed |= any(_protected(f.get("filename")) or _protected(f.get("previous_filename")) for f in files)
         if found:
             self.hit("pull request", url)

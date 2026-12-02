@@ -24,7 +24,14 @@ beforeEach(() => {
 describe("deliver — media seam (#268)", () => {
   test("pages go to sendReply", async () => {
     await deliver("123456789012345", { pages: ["hello"] }, env);
-    expect(sendReplyMock).toHaveBeenCalledWith("123456789012345", ["hello"], env);
+    expect(sendReplyMock).toHaveBeenCalledWith("123456789012345", ["hello"], env, {
+      key: undefined,
+    });
+  });
+
+  test("the idempotency key is passed through to sendReply (#319)", async () => {
+    await deliver("123456789012345", { pages: ["hello"] }, env, { key: "k1" });
+    expect(sendReplyMock).toHaveBeenCalledWith("123456789012345", ["hello"], env, { key: "k1" });
   });
 
   test("media is not implemented yet and says so", async () => {
@@ -44,7 +51,7 @@ describe("deliverCommandResult (#268)", () => {
     await writeRecord(env, "k", { status: "processing", receivedAt: 1 });
     const ok = await deliverCommandResult(env, "k", "123456789012345", { body: "pong" });
     expect(ok).toBe(true);
-    expect(sendReplyMock).toHaveBeenCalledWith("123456789012345", ["pong"], env);
+    expect(sendReplyMock).toHaveBeenCalledWith("123456789012345", ["pong"], env, { key: "k" });
     expect((await readRecord(env, "k"))?.status).toBe("completed");
   });
 

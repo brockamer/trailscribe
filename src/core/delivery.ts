@@ -20,7 +20,7 @@ export async function sendPagesWithCheckpoint(
 ): Promise<boolean> {
   try {
     await withCheckpoint(env, idemKey, "reply", async () => {
-      await deliver(imei, { pages }, env);
+      await deliver(imei, { pages }, env, { key: idemKey });
       return { sentAt: Date.now() };
     });
     return true;

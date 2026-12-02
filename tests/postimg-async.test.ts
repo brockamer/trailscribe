@@ -247,6 +247,37 @@ describe("finishPostImg (#268)", () => {
     expect(r.body).toBe("Posted: Sabrina Sunset (no image — retry !postimg)");
   });
 
+  test("image_gen_failed carries the idempotency key on the render and download stages (#319)", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const lines = () =>
+      errSpy.mock.calls
+        .map((c) => JSON.parse(String(c[0])) as Record<string, unknown>)
+        .filter((e) => e.event === "image_gen_failed");
+    routeFetch();
+    await finishPostImg({
+      env,
+      idemKey: KEY,
+      job: JOB,
+      prediction: { id: "pred-1", status: "failed", error: "x" },
+    });
+    env = makeTestEnv();
+    routeFetch({ download: () => new Response("gone", { status: 404 }) });
+    await finishPostImg({
+      env,
+      idemKey: KEY,
+      job: JOB,
+      prediction: {
+        id: "pred-1",
+        status: "succeeded",
+        output: "https://replicate.delivery/a.webp",
+      },
+    });
+    expect(lines().map((e) => [e.stage, e.key])).toEqual([
+      ["render", KEY],
+      ["download", KEY],
+    ]);
+  });
+
   test("running twice commits once and records the image once (checkpoints)", async () => {
     routeFetch();
     const p = { id: "pred-1", status: "succeeded", output: "https://replicate.delivery/a.webp" };

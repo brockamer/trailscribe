@@ -103,7 +103,7 @@ Should print `1`.
 After all three replay runs, send `!cost` from the device. Inspect the reply (or query monthly totals via KV):
 
 ```bash
-wrangler kv:key get --binding=TS_LEDGER --env staging "ledger:$(date -u +%Y-%m)" | jq '.by_command'
+pnpm exec wrangler kv key get --remote --binding=TS_LEDGER --env staging "ledger:$(date -u +%Y-%m)" | jq '.by_command'
 ```
 
 Expected:
@@ -125,10 +125,10 @@ If any side-effect count > 1, fetch the idempotency record to see which step re-
 ```bash
 # Compute the same key the Worker uses (sha256 over imei:ts:msgcode:contentHash).
 # Easier: just list all recent idem keys:
-wrangler kv:key list --binding=TS_IDEMPOTENCY --env staging | head
+pnpm exec wrangler kv key list --remote --binding=TS_IDEMPOTENCY --env staging | head
 
 # Inspect a specific record:
-wrangler kv:key get --binding=TS_IDEMPOTENCY --env staging "idem:<sha256-hex>" | jq
+pnpm exec wrangler kv key get --remote --binding=TS_IDEMPOTENCY --env staging "idem:<sha256-hex>" | jq
 ```
 
 The `status` + `completedOps` + `opResults` fields reveal where the pipeline got stuck on the first run; the duplicate count tells you which step's `withCheckpoint` failed to short-circuit.

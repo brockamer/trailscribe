@@ -46,7 +46,7 @@ jobs:
         with:
           apiToken: ${{ secrets.CF_API_TOKEN }}
           accountId: ${{ secrets.CF_ACCOUNT_ID }}
-          wranglerVersion: "3.114.17"
+          wranglerVersion: "4.169.1"
           command: deploy --env staging
 
   deploy-production:
@@ -68,5 +68,5 @@ jobs:
         with:
           apiToken: ${{ secrets.CF_API_TOKEN }}
           accountId: ${{ secrets.CF_ACCOUNT_ID }}
-          wranglerVersion: "3.114.17"
+          wranglerVersion: "4.169.1"
           command: deploy --env production

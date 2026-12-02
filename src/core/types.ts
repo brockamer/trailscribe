@@ -102,3 +102,14 @@ export interface DeferredResult {
 
 /** What `orchestrate` returns: a reply to send now, or a deferral. */
 export type OrchestrateResult = CommandResult | DeferredResult;
+
+/** A provider whose prepaid credit TrailScribe watches (#272). */
+export type CreditProvider = "openrouter" | "replicate";
+
+/** Call-time observer an adapter notifies (#272). Implemented in core/credit-alerts.ts. */
+export interface ProviderWatch {
+  /** The adapter is about to throw `err` from a call to `provider`; the watch classifies it. */
+  creditError(provider: CreditProvider, err: unknown): void;
+  /** A call to `provider` succeeded. */
+  success(provider: CreditProvider): void;
+}

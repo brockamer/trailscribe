@@ -25,6 +25,8 @@ export interface PostImgJob {
   imei: string;
   /** ms epoch when the record was written. */
   createdAt: number;
+  /** Device timeStamp (ms) of the originating Garmin event (#300). Absent on records written before #300; readers fall back to createdAt. */
+  sentAt?: number;
   predictionId: string;
   /** ms epoch; set by the callback just before the finish runs. */
   finishStartedAt?: number;
@@ -80,7 +82,7 @@ export async function readJob(env: Env, idemKey: string): Promise<Job | undefine
       typeof p.narrative?.title === "string" &&
       typeof p.narrative?.body === "string"
     ) {
-      return p as PostImgJob;
+      return { ...(p as PostImgJob), sentAt: typeof p.sentAt === "number" ? p.sentAt : undefined };
     }
   } catch {
     // fall through

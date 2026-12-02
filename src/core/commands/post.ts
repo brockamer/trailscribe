@@ -7,6 +7,7 @@ import { type CivilTimeInfo, localTimeOfDay } from "../localtime.js";
 import { publishPost } from "../../adapters/publish/github-pages.js";
 import { recordTransaction } from "../ledger.js";
 import { appendEvent } from "../context.js";
+import { recordPostForOpenTrack } from "../tracking.js";
 import { withCheckpoint, markFailed } from "../idempotency.js";
 import { BUDGET_REJECTION_MESSAGE, ESTIMATED_POST_TOKENS, checkBudget } from "../budget.js";
 import { log } from "../../adapters/logging/worker-logs.js";
@@ -166,6 +167,13 @@ export async function handlePost(cmd: PostCommand, ctx: HandlePostContext): Prom
   } catch (err) {
     return failPipeline(env, idemKey, "publish", err);
   }
+
+  await recordPostForOpenTrack(env, imei, {
+    id: idemKey,
+    sentAt: ctx.timeStamp ?? Date.now(),
+    title: narrative.title,
+    url: publishResult.url,
+  });
 
   // Context append is best-effort: a failure here doesn't block the user
   // reply (which is what they actually care about).

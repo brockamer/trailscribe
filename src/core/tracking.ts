@@ -14,6 +14,7 @@ import { log } from "../adapters/logging/worker-logs.js";
 import { reverseGeocode } from "../adapters/location/geocode.js";
 import { currentWeather } from "../adapters/location/weather.js";
 import { kmToMi, mToFt } from "./units.js";
+import { appendTrackPost, type TrackPostEntry } from "./track-notes.js";
 
 const TRACK_RECORD_TTL_SECONDS = 60 * 60 * 24 * 365;
 const TRACK_START_TTL_SECONDS = 60 * 60 * 24;
@@ -74,6 +75,30 @@ export async function readSessionStart(env: Env, imei: string): Promise<TrackSta
 export async function readOpenSessionStart(env: Env, imei: string): Promise<number | null> {
   const rec = await readSessionStart(env, imei);
   return rec && rec.stoppedAt === undefined ? rec.startedAt : null;
+}
+
+/**
+ * Best-effort (#300): when a session is open, append the post to its notes
+ * (idempotent by id). Never throws; a failure logs `track_post_record_failed`.
+ */
+export async function recordPostForOpenTrack(
+  env: Env,
+  imei: string,
+  post: TrackPostEntry,
+): Promise<void> {
+  try {
+    const startedAt = await readOpenSessionStart(env, imei);
+    if (startedAt === null) return;
+    await appendTrackPost(env, imei, startedAt, post);
+  } catch (err) {
+    log({
+      event: "track_post_record_failed",
+      level: "warn",
+      imei,
+      key: post.id,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
 }
 
 /**

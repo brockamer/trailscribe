@@ -73,11 +73,11 @@ If Garmin delivers the same Stop Track again, TrailScribe resumes from the step 
 
 - The notes, and the titles of the `!post` and `!postimg` posts you published during the session, feed the track narrative. The AI uses them in its own words. There is no verbatim list of notes.
 - The track post ends with a "Posts from this outing" list that links those posts. Only plain https post links are listed. A stationary session never gets the list: its post hides coordinates, and a linked post page carries them, so a link would put the location back.
-- A `!postimg` that finishes after Stop Track is not linked.
+- A `!post` or `!postimg` still publishing when Stop Track arrives is not linked, and its title does not reach the narrative.
 - Limits per session: 12 notes (each cut to 160 characters) and 12 linked posts.
 - A session is open from Start Track until Stop Track runs. After any Stop Track, even one that answered "no breadcrumbs", "too brief" or an error, `!note` answers `No open track; note not saved. Use !drop for a private note.` until the next Start Track. A note sent before Start Track gets the same reply.
 - `!note` makes no LLM call. It writes a zero-cost ledger entry under `note`.
-- **Caveat:** a track with no Stop at all (for example, the battery died) keeps accepting notes for up to 24 hours. They are answered "Noted" but never used.
+- **Caveat:** a track with no Stop at all (for example, the battery died) keeps accepting notes for up to 24 hours. They are answered "Noted" but never used. After a Stop that answered "no breadcrumbs" or "too brief", the notes stay stored: pressing Stop Track again still uses them, but a new Start Track begins a fresh session and those earlier notes are not used.
 
 ## Journal links: wait one minute before you open them
 

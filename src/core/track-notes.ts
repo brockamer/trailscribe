@@ -88,8 +88,12 @@ export async function readTrackNotes(env: Env, imei: string): Promise<TrackNotes
 async function readPruned(env: Env, imei: string, startedAt: number): Promise<TrackNotesRecord> {
   const rec = await readTrackNotes(env, imei);
   return {
-    notes: rec.notes.filter((e) => e.sentAt >= startedAt),
-    posts: rec.posts.filter((e) => e.sentAt >= startedAt),
+    notes: rec.notes.filter(
+      (e) => !!e && typeof e === "object" && typeof e.sentAt === "number" && e.sentAt >= startedAt,
+    ),
+    posts: rec.posts.filter(
+      (e) => !!e && typeof e === "object" && typeof e.sentAt === "number" && e.sentAt >= startedAt,
+    ),
   };
 }
 

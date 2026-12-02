@@ -792,18 +792,18 @@ Pinned replacement body line for `SYSTEM_PROMPT_TRACK_WITH_NOTES`:
 
 ### Critical Files for Implementation
 
-- /home/brockamer/Code/trailscribe-300/src/core/track-notes.ts (new)
-- /home/brockamer/Code/trailscribe-300/src/core/tracking.ts
-- /home/brockamer/Code/trailscribe-300/src/core/narrative.ts
-- /home/brockamer/Code/trailscribe-300/src/core/commands/postimg.ts
-- /home/brockamer/Code/trailscribe-300/src/adapters/publish/github-pages.ts
+- src/core/track-notes.ts (new)
+- src/core/tracking.ts
+- src/core/narrative.ts
+- src/core/commands/postimg.ts
+- src/adapters/publish/github-pages.ts
 
 Also touched:
 
-- /home/brockamer/Code/trailscribe-300/src/core/commands/note.ts (new)
-- /home/brockamer/Code/trailscribe-300/src/core/commands/post.ts
-- /home/brockamer/Code/trailscribe-300/src/core/jobs.ts
-- /home/brockamer/Code/trailscribe-300/src/core/grammar.ts
-- /home/brockamer/Code/trailscribe-300/src/core/types.ts
-- /home/brockamer/Code/trailscribe-300/src/core/orchestrator.ts
-- /home/brockamer/Code/trailscribe-300/tests/tracking.test.ts — the existing "record-store failure" test must switch to a key-filtered `TS_TRACKS.put` mock, because the new stamp write would otherwise consume its `mockRejectedValueOnce`.
+- src/core/commands/note.ts (new)
+- src/core/commands/post.ts
+- src/core/jobs.ts
+- src/core/grammar.ts
+- src/core/types.ts
+- src/core/orchestrator.ts
+- tests/tracking.test.ts — the existing "record-store failure" test must switch to a key-filtered `TS_TRACKS.put` mock, because the new stamp write would otherwise consume its `mockRejectedValueOnce`.

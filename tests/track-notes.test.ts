@@ -24,6 +24,14 @@ async function fill(count: number) {
 }
 
 describe("track notes store (#300)", () => {
+  test("appendTrackNote tolerates null entries in a stored record", async () => {
+    await putJSON(env.TS_TRACKS, `track_notes:${IMEI}`, { notes: [null], posts: [null] });
+    expect(await appendTrackNote(env, IMEI, S, n("k1", 1, "ok"))).toEqual({
+      status: "stored",
+      count: 1,
+    });
+  });
+
   test("appendTrackNote stores and counts", async () => {
     expect(await appendTrackNote(env, IMEI, S, n("k1", 1, "crossed the creek"))).toEqual({
       status: "stored",

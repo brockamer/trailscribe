@@ -113,6 +113,9 @@ export async function recordPostForOpenTrack(
  * refused even while the Stop flow is still running or has refused to post.
  * Writes `{startedAt, stoppedAt}` with the 24h TTL; a no-op when the record is
  * already stamped, so a re-delivered Stop writes once. Throws on KV failure.
+ * The write re-puts `track_start` with the 24h TTL, so the record now lives 24h
+ * from the Stop rather than from the Start. Harmless: a later Stop can still
+ * reuse the start time, as a re-delivery needs.
  */
 export async function markSessionStopped(
   env: Env,

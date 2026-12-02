@@ -7,8 +7,13 @@ import {
   recordTrackEvent,
   readTrackEvents,
   formatInterval,
+  readSessionStart,
+  recordSessionStart,
+  readOpenSessionStart,
+  markSessionStopped,
   type TrackSessionRecord,
 } from "../src/core/tracking.js";
+import { handleNote } from "../src/core/commands/note.js";
 import { generateTrackNarrative } from "../src/core/narrative.js";
 import { chatCompletion } from "../src/adapters/ai/openrouter.js";
 import { makeTestEnv } from "./helpers/env.js";
@@ -1185,50 +1190,49 @@ describe("handleStopTrack — end to end", () => {
   });
 });
 
+const IMEI = "300052030374220";
+const STOP_EVENT: GarminEvent = {
+  imei: IMEI,
+  messageCode: 12,
+  timeStamp: Date.parse("2026-05-02T16:24:30Z"),
+};
+
+/** Seed the session start and stub every external call on the happy path. */
+async function stubHappyPath(env: ReturnType<typeof makeTestEnv>) {
+  await recordSessionStart(env, IMEI, Date.parse("2026-05-02T15:51:30Z"));
+  vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue(FIXTURE_KML_E2E);
+  vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
+  vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+  const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
+    title: "PCH and back",
+    haiku: "a\nb\nc",
+    body: "Run + beach + return.",
+    usage: { prompt_tokens: 100, completion_tokens: 50 },
+  });
+  const publishSpy = vi.spyOn(publishMod, "publishTrackPost").mockResolvedValue({
+    url: "https://brockamer.github.io/trailscribe-journal/2026/05/02/pch.html",
+    path: "_posts/2026-05-02-pch.md",
+    sha: "abc",
+  });
+  return { narrativeSpy, publishSpy };
+}
+
+/** Every SMS body handed to `sendReply`, in call order. */
+function sentReplies(): string[] {
+  return vi.mocked(sendReply).mock.calls.map((call) => call[1][0]);
+}
+
 // #219: every stage of the `publish_track` callback must either tell the
 // device what failed or be unable to repeat a side effect on replay. The
 // success-path reply runs after the journal commit, so before this fix a reply
 // that threw left `publish_track` incomplete and a replay committed the post a
 // second time (and recorded the LLM spend twice).
 describe("handleStopTrack — failures around the publish (#219)", () => {
-  const IMEI = "300052030374220";
-  const STOP_EVENT: GarminEvent = {
-    imei: IMEI,
-    messageCode: 12,
-    timeStamp: Date.parse("2026-05-02T16:24:30Z"),
-  };
-
   beforeEach(() => {
     vi.restoreAllMocks();
     vi.mocked(sendReply).mockReset();
     vi.mocked(sendReply).mockResolvedValue({ count: 1 });
   });
-
-  /** Seed the session start and stub every external call on the happy path. */
-  async function stubHappyPath(env: ReturnType<typeof makeTestEnv>) {
-    const { recordSessionStart } = await import("../src/core/tracking.js");
-    await recordSessionStart(env, IMEI, Date.parse("2026-05-02T15:51:30Z"));
-    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue(FIXTURE_KML_E2E);
-    vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
-    const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
-      title: "PCH and back",
-      haiku: "a\nb\nc",
-      body: "Run + beach + return.",
-      usage: { prompt_tokens: 100, completion_tokens: 50 },
-    });
-    const publishSpy = vi.spyOn(publishMod, "publishTrackPost").mockResolvedValue({
-      url: "https://brockamer.github.io/trailscribe-journal/2026/05/02/pch.html",
-      path: "_posts/2026-05-02-pch.md",
-      sha: "abc",
-    });
-    return { narrativeSpy, publishSpy };
-  }
-
-  /** Every SMS body handed to `sendReply`, in call order. */
-  function sentReplies(): string[] {
-    return vi.mocked(sendReply).mock.calls.map((call) => call[1][0]);
-  }
 
   test("success reply fails, event replayed: the journal post is committed once", async () => {
     const env = makeTestEnv();
@@ -1333,9 +1337,23 @@ describe("handleStopTrack — failures around the publish (#219)", () => {
   test("record-store failure: SMS says the post is live; replay stores it without re-posting", async () => {
     const env = makeTestEnv();
     const { publishSpy } = await stubHappyPath(env);
-    // Armed after the session-start seed, so the first TS_TRACKS write inside
-    // the callback is storeTrackRecord's.
-    vi.spyOn(env.TS_TRACKS, "put").mockRejectedValueOnce(new Error("KV put failed"));
+    // Armed after the session-start seed. The Q6-A stamp also writes to
+    // TS_TRACKS (the `track_start:` key), so fail only storeTrackRecord's
+    // `track:` write.
+    const realPut = env.TS_TRACKS.put;
+    let failed = false;
+    vi.spyOn(env.TS_TRACKS, "put").mockImplementation(function (
+      this: KVNamespace,
+      key,
+      value,
+      opts,
+    ) {
+      if (!failed && String(key).startsWith("track:")) {
+        failed = true;
+        return Promise.reject(new Error("KV put failed"));
+      }
+      return realPut.call(env.TS_TRACKS, key, value, opts);
+    });
 
     await expect(handleStopTrack(STOP_EVENT, env, "idem-219-store")).rejects.toThrow(
       /KV put failed/,
@@ -1387,5 +1405,106 @@ describe("handleStopTrack — failures around the publish (#219)", () => {
     expect(publishSpy).toHaveBeenCalledTimes(1);
     expect(sentReplies()).toHaveLength(2);
     expect(sentReplies()[1]).toMatch(/^Track posted: /);
+  });
+});
+
+describe("Q6-A: Stop stamps the session stopped (#300)", () => {
+  const S0 = Date.parse("2026-05-02T15:51:30Z");
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.mocked(sendReply).mockReset();
+    vi.mocked(sendReply).mockResolvedValue({ count: 1 });
+  });
+
+  async function seedNoPings() {
+    const env = makeTestEnv();
+    await recordSessionStart(env, IMEI, S0);
+    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue("<kml/>");
+    return env;
+  }
+
+  test("no-pings Stop stamps the record with stoppedAt = closedAt", async () => {
+    const env = await seedNoPings();
+    await handleStopTrack(STOP_EVENT, env, "idem-q6a-nopings");
+    expect(await readSessionStart(env, IMEI)).toEqual({
+      startedAt: S0,
+      stoppedAt: STOP_EVENT.timeStamp,
+    });
+    expect(await readOpenSessionStart(env, IMEI)).toBeNull();
+  });
+
+  test("the stamp write uses a 24h TTL", async () => {
+    const env = await seedNoPings();
+    const put = vi.spyOn(env.TS_TRACKS, "put");
+    await handleStopTrack(STOP_EVENT, env, "idem-q6a-ttl");
+    const stamp = put.mock.calls.find((c) => c[0] === `track_start:${IMEI}`);
+    expect(stamp?.[2]).toEqual({ expirationTtl: 86400 });
+  });
+
+  test("no-pings Stop then !note -> No open track", async () => {
+    const env = await seedNoPings();
+    await handleStopTrack(STOP_EVENT, env, "idem-q6a-late");
+    const r = await handleNote(
+      { type: "note", text: "late" },
+      { env, imei: IMEI, idemKey: "k-late", timeStamp: STOP_EVENT.timeStamp + 60_000 },
+    );
+    expect(r).toEqual({ body: "No open track; note not saved. Use !drop for a private note." });
+  });
+
+  test("re-delivered Stop after a fetch failure uses the original startedAt", async () => {
+    const env = makeTestEnv();
+    await stubHappyPath(env);
+    const fetchMock = vi
+      .spyOn(mapshareMod, "fetchMapShareKml")
+      .mockRejectedValueOnce(new Error("MapShare 401"))
+      .mockResolvedValue(FIXTURE_KML_E2E);
+    await expect(handleStopTrack(STOP_EVENT, env, "idem-q6a-retry")).rejects.toThrow(/401/);
+    await handleStopTrack(STOP_EVENT, env, "idem-q6a-retry");
+    expect(fetchMock.mock.calls[1][1]).toBe(S0);
+  });
+
+  test("the stamp is written once across re-deliveries", async () => {
+    const env = makeTestEnv();
+    await stubHappyPath(env);
+    vi.spyOn(mapshareMod, "fetchMapShareKml")
+      .mockRejectedValueOnce(new Error("MapShare 401"))
+      .mockResolvedValue(FIXTURE_KML_E2E);
+    const put = vi.spyOn(env.TS_TRACKS, "put");
+    await expect(handleStopTrack(STOP_EVENT, env, "idem-q6a-once")).rejects.toThrow(/401/);
+    await handleStopTrack(STOP_EVENT, env, "idem-q6a-once");
+    const stamps = put.mock.calls.filter((c) => c[0] === `track_start:${IMEI}`);
+    expect(stamps).toHaveLength(1);
+  });
+
+  test("a stamp failure does not block the Stop", async () => {
+    const env = makeTestEnv();
+    await stubHappyPath(env);
+    const realPut = env.TS_TRACKS.put;
+    vi.spyOn(env.TS_TRACKS, "put").mockImplementation(function (
+      this: KVNamespace,
+      key,
+      value,
+      opts,
+    ) {
+      if (key === `track_start:${IMEI}`) return Promise.reject(new Error("KV put failed"));
+      return realPut.call(env.TS_TRACKS, key, value, opts);
+    });
+    const errSpy = vi.mocked(console.error);
+    await handleStopTrack(STOP_EVENT, env, "idem-q6a-stampfail");
+    expect(sentReplies()[0]).toMatch(/^Track posted: /);
+    const stampLines = errSpy.mock.calls
+      .map((c) => JSON.parse(String(c[0])) as { event: string; level: string })
+      .filter((l) => l.event === "track_session_stop_stamp_failed");
+    expect(stampLines).toHaveLength(1);
+    expect(stampLines[0].level).toBe("warn");
+  });
+
+  test("a fresh Start reopens the session", async () => {
+    const env = makeTestEnv();
+    await markSessionStopped(env, IMEI, { startedAt: S0 }, S0 + 1000);
+    await recordSessionStart(env, IMEI, S0 + 5000);
+    expect(await readOpenSessionStart(env, IMEI)).toBe(S0 + 5000);
   });
 });

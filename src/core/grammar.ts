@@ -16,6 +16,7 @@ import type { ParsedCommand } from "./types.js";
  *   !where                                     reverse-geocode current fix
  *   !weather                                   current-location forecast
  *   !drop <note>                               FieldLog journal entry
+ *   !note <text>                               Note for the open track's post
  *   !brief [Nd]                                LLM summary; default 24h window
  *   !ai <question>                             open-ended LLM Q&A
  *   !camp <query>                              outdoors-knowledge LLM
@@ -69,6 +70,10 @@ export function parseCommand(message: string): ParsedCommand | undefined {
       if (!rest) return undefined;
       return { type: "drop", note: rest };
     }
+    case "note": {
+      if (!rest) return undefined;
+      return { type: "note", text: rest };
+    }
     case "brief": {
       if (!rest) return { type: "brief" };
       const m = rest.match(/^(\d+)d$/i);
@@ -112,6 +117,7 @@ export function parseCommand(message: string): ParsedCommand | undefined {
 const USAGE_HINTS: Readonly<Record<string, string>> = {
   todo: "!todo needs a task. Example: !todo resupply fuel at Onion Valley",
   drop: "!drop needs a note. Example: !drop pika calling near the outlet",
+  note: "!note needs text. Example: !note crossed the creek at the second bridge",
   ai: "!ai needs a question. Example: !ai how cold is a Sierra lake in October",
   camp: "!camp needs a question. Example: !camp water near Onion Valley",
   blast: "!blast needs a note. Example: !blast camped at Lake Sabrina, all good",

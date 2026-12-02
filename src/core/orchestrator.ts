@@ -7,6 +7,7 @@ import { handleTodo } from "./commands/todo.js";
 import { handleWhere } from "./commands/where.js";
 import { handleWeather } from "./commands/weather.js";
 import { handleDrop } from "./commands/drop.js";
+import { handleNote } from "./commands/note.js";
 import { handleBrief } from "./commands/brief.js";
 import { handleAi } from "./commands/ai.js";
 import { handleCamp } from "./commands/camp.js";
@@ -84,6 +85,8 @@ export async function orchestrate(
       return handleWeather(command, ctx);
     case "drop":
       return handleDrop(command, ctx);
+    case "note":
+      return handleNote(command, ctx);
     case "brief":
       return handleBrief(command, ctx);
     case "ai":

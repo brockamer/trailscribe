@@ -26,7 +26,7 @@ export async function sendPagesWithCheckpoint(
     return true;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    log({ event: "reply_send_failed", level: "error", imei, error: msg });
+    log({ event: "reply_send_failed", level: "error", key: idemKey, imei, error: msg });
     return false;
   }
 }

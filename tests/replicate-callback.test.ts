@@ -339,6 +339,10 @@ describe("POST /replicate/callback — finish", () => {
     await callback({ id: "pred-1", status: "failed" });
     expect(sendReplyMock.mock.calls[0][1][0]).toMatch(/^Error: /);
     expect(await readJob(env, KEY)).toBeUndefined();
+    expect(loggedLines().find((l) => l.event === "postimg_publish_failed")).toMatchObject({
+      level: "error",
+      key: KEY,
+    });
   });
 
   test("Review Focus 5: a failed SMS send ends the record failed and deletes the job; a later duplicate stops with 200", async () => {
@@ -347,6 +351,9 @@ describe("POST /replicate/callback — finish", () => {
     await callback(SUCCEEDED);
     expect((await readRecord(env, KEY))?.status).toBe("failed");
     expect(await readJob(env, KEY)).toBeUndefined();
+    expect(loggedLines().find((l) => l.event === "reply_send_failed")).toMatchObject({
+      key: KEY,
+    });
     const again = await callback(SUCCEEDED);
     expect(again.res.status).toBe(200);
     // No second finish: no waitUntil, no second SMS attempt. commitCount alone

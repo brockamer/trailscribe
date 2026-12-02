@@ -342,7 +342,7 @@ async function failPipeline(
   imei: string,
 ): Promise<CommandResult> {
   const msg = err instanceof Error ? err.message : String(err);
-  log({ event: `postimg_${step}_failed`, level: "error", imei, error: msg });
+  log({ event: `postimg_${step}_failed`, level: "error", key: idemKey, imei, error: msg });
   await markFailed(env, idemKey, `${step}: ${msg}`);
   return { body: `Error: ${msg.slice(0, 80)}` };
 }

@@ -219,9 +219,15 @@ there the post is committed before the SMS and only the SMS is at risk.
 - The Cloudflare "waitUntil() tasks did not complete within the allowed time" warning: the finish was cut off.
 
 When `postimg_finish_ms` is there but no SMS arrived, look for
-`reply_send_failed` (the post was published) or `postimg_finish_error`. To
-recover, check the journal first, then resend `!postimg`. A late callback plus
-a resend gives two posts.
+`reply_send_failed`, `postimg_publish_failed` and `postimg_finish_error`. All
+three carry `key`, so match them by key. `postimg_publish_failed` means the
+publish step failed, and the Worker then tries to send an error SMS. Usually
+there is no post, but a failure after the commit (for example, the KV
+checkpoint write) can leave one. `reply_send_failed` can follow a published
+post or a failed publish. Check `postimg_publish_failed` for the same `key` to
+tell the two apart; after a failed publish, the lost SMS was the error reply.
+To recover, check the journal first, then resend `!postimg`. A late callback
+plus a resend gives two posts.
 
 The stored Workers Logs can occasionally miss lines. On 2026-10-14 the stored
 copy of one staging callback lacked its last log line and its request record,

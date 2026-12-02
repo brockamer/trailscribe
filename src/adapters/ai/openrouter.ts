@@ -1,4 +1,5 @@
 import type { Env } from "../../env.js";
+import type { ProviderWatch } from "../../core/types.js";
 import { log } from "../logging/worker-logs.js";
 
 const RETRY_DELAYS_MS = [1000, 4000, 16000] as const;
@@ -61,6 +62,13 @@ export interface ChatCompletionArgs {
   label?: string;
   /** Injectable sleep helper for tests; defaults to setTimeout. */
   delay?: (ms: number) => Promise<void>;
+  /**
+   * Optional credit watch (#272). On a thrown error the adapter calls
+   * `watch.creditError("openrouter", err)` once, then rethrows that same error;
+   * after a successful call it calls `watch.success("openrouter")` once. A
+   * throwing watch is swallowed and never changes the outcome.
+   */
+  watch?: ProviderWatch;
 }
 
 /**
@@ -81,6 +89,27 @@ export interface ChatCompletionArgs {
  * logs one `llm_finish_reason` warn line.
  */
 export async function chatCompletion(args: ChatCompletionArgs): Promise<ChatCompletionResponse> {
+  let result: ChatCompletionResponse;
+  try {
+    result = await runCompletion(args);
+  } catch (err) {
+    try {
+      args.watch?.creditError("openrouter", err);
+    } catch {
+      // A faulty watch must never change the adapter's error.
+    }
+    throw err;
+  }
+  try {
+    args.watch?.success("openrouter");
+  } catch {
+    // A faulty watch must never change the adapter's result.
+  }
+  return result;
+}
+
+/** The completion with its one content_filter retry; no watch calls. */
+async function runCompletion(args: ChatCompletionArgs): Promise<ChatCompletionResponse> {
   const first = await postWithRetry(args);
   logFinish(args, first, 1);
   if (!isEmptyFilter(first)) return first;

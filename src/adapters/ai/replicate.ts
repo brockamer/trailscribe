@@ -1,4 +1,5 @@
 import type { Env } from "../../env.js";
+import type { ProviderWatch } from "../../core/types.js";
 
 /**
  * Replicate predictions API response (subset we consume). The full schema is
@@ -56,14 +57,48 @@ export class ImageGenError extends Error {
  * to 60 s, which is the delay this design removes. `webhook_events_filter:
  * ["completed"]` makes Replicate call back once, on the terminal state.
  */
-export async function createPrediction(args: {
+export async function createPrediction(args: CreatePredictionArgs): Promise<{
+  id: string;
+  status: string;
+}> {
+  let result: { id: string; status: string };
+  try {
+    result = await postPrediction(args);
+  } catch (err) {
+    try {
+      args.watch?.creditError("replicate", err);
+    } catch {
+      // A faulty watch must never change the adapter's error.
+    }
+    throw err;
+  }
+  try {
+    args.watch?.success("replicate");
+  } catch {
+    // A faulty watch must never change the adapter's result.
+  }
+  return result;
+}
+
+/** Arguments for `createPrediction`. */
+export interface CreatePredictionArgs {
   prompt: string;
   resolution?: "1 MP" | "2 MP" | "4 MP";
   aspectRatio?: "1:1" | "16:9" | "9:16" | "4:3" | "3:4";
   webhookUrl: string;
   env: Env;
   fetchImpl?: typeof fetch;
-}): Promise<{ id: string; status: string }> {
+  /**
+   * Optional credit watch (#272). On a thrown error the adapter calls
+   * `watch.creditError("replicate", err)` once, then rethrows that same error;
+   * after a created prediction it calls `watch.success("replicate")` once. A
+   * throwing watch is swallowed and never changes the outcome.
+   */
+  watch?: ProviderWatch;
+}
+
+/** The create request itself; no watch calls. */
+async function postPrediction(args: CreatePredictionArgs): Promise<{ id: string; status: string }> {
   const { env } = args;
   const httpFetch = args.fetchImpl ?? fetch;
   if (env.IMAGE_PROVIDER !== "replicate") {

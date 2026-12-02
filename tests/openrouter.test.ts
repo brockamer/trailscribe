@@ -8,7 +8,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { chatCompletion } from "../src/adapters/ai/openrouter.js";
+import { chatCompletion, LLMError } from "../src/adapters/ai/openrouter.js";
 import type { Env } from "../src/env.js";
 import { makeTestEnv } from "./helpers/env.js";
 
@@ -208,5 +208,61 @@ describe("chatCompletion — llm_finish_reason log (#270)", () => {
     await call();
 
     expect(finishLogs()).toHaveLength(0);
+  });
+});
+
+describe("provider watch (#272)", () => {
+  const credit402 = () =>
+    new Response(JSON.stringify({ error: { code: 402, message: "Insufficient credits" } }), {
+      status: 402,
+    });
+  const mkWatch = () => ({ creditError: vi.fn(), success: vi.fn() });
+  const withWatch = (watch: ReturnType<typeof mkWatch>) =>
+    chatCompletion({
+      req: { model: "m", messages: [{ role: "user", content: "hi" }] },
+      env,
+      watch,
+      delay: async () => undefined,
+    });
+
+  test("a 402 goes to watch.creditError and the same error is rethrown", async () => {
+    const watch = mkWatch();
+    fetchSpy.mockResolvedValueOnce(credit402());
+    const err = await withWatch(watch).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(LLMError);
+    expect((err as LLMError).status).toBe(402);
+    expect(watch.creditError).toHaveBeenCalledTimes(1);
+    expect(watch.creditError).toHaveBeenCalledWith("openrouter", err);
+    expect(watch.success).not.toHaveBeenCalled();
+  });
+
+  test("watch.success is called once after a 200, including a content_filter retry", async () => {
+    const watch = mkWatch();
+    fetchSpy.mockResolvedValueOnce(completion("ok", "stop"));
+    await withWatch(watch);
+    expect(watch.success).toHaveBeenCalledTimes(1);
+    expect(watch.success).toHaveBeenCalledWith("openrouter");
+
+    const retried = mkWatch();
+    fetchSpy.mockResolvedValueOnce(filtered()).mockResolvedValueOnce(completion("ok", "stop"));
+    await withWatch(retried);
+    expect(retried.success).toHaveBeenCalledTimes(1);
+    expect(retried.creditError).not.toHaveBeenCalled();
+  });
+
+  test("a throwing watch changes neither result nor error", async () => {
+    const boom = () => {
+      throw new Error("watch broke");
+    };
+    const watch = { creditError: vi.fn(boom), success: vi.fn(boom) };
+    fetchSpy.mockResolvedValueOnce(completion("ok", "stop"));
+    const res = await withWatch(watch);
+    expect(res.choices[0]?.message.content).toBe("ok");
+
+    fetchSpy.mockResolvedValueOnce(credit402());
+    const err = await withWatch(watch).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(LLMError);
+    expect((err as LLMError).status).toBe(402);
+    expect(watch.creditError).toHaveBeenCalledTimes(1);
   });
 });

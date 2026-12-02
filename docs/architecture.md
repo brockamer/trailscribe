@@ -28,10 +28,12 @@ and the current roadmap.
                    │        b. idempotency key (sha256 composite)       │
                    │        c. skip if idem:<key> is "completed"        │
                    │        d. skip if a job:<key> record exists (#268) │
+                   │        d2. mc=12 with a live track_lease:<key>     │
+                   │            → 503 so Garmin retries (#259)          │
                    │        e. mc=3 Free Text  → grammar → orchestrator │
                    │           mc=10/12 Track  → tracking (Mode B)      │
                    │           other codes     → log and drop           │
-                   │    5. ALWAYS return 200 OK to avoid retry cascade  │
+                   │    5. return 200 OK (only exception: d2's 503)     │
                    │                                                    │
                    │  POST /replicate/callback (#268)                   │
                    │    signed by Replicate; finishes !postimg          │

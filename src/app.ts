@@ -7,7 +7,12 @@ import {
   logTrackPayloads,
   resolveSenderImei,
 } from "./env.js";
-import type { GarminEnvelope, GarminEvent, OrchestrateResult } from "./core/types.js";
+import type {
+  GarminEnvelope,
+  GarminEvent,
+  OrchestrateResult,
+  ProviderWatch,
+} from "./core/types.js";
 import {
   idempotencyKey,
   readRecord,
@@ -24,8 +29,11 @@ import { buildReply } from "./core/reply.js";
 import { deliverCommandResult, sendPagesWithCheckpoint } from "./core/delivery.js";
 import { handleReplicateCallback } from "./replicate-callback.js";
 import {
+  claimStopTrackLease,
   handleStopTrack,
+  readStopTrackLease,
   recordSessionStart,
+  releaseStopTrackLease,
   recordTrackInterval,
   recordTrackEvent,
 } from "./core/tracking.js";
@@ -41,8 +49,9 @@ const TRACK_MESSAGE_CODES: readonly number[] = [0, 10, 11, 12] as const;
 /**
  * Run an orchestrator with the standard error contract: log on throw, mark the
  * idempotency record completed/failed for observability, never propagate the
- * error (Garmin must always receive 200; otherwise it triggers the
- * 2/4/8/16/32/64/128s retry escalator + 12h × 5d pause cycle, PRD §5).
+ * error (Garmin must receive 200 for an application error; otherwise it
+ * triggers the 2/4/8/16/32/64/128s retry escalator + 12h × 5d pause cycle,
+ * PRD §5). The one non-200 is the Stop Track lease 503 in handleEvent (#259).
  *
  * Use this for any branch in handleEvent that invokes a side-effecting
  * orchestrator like handleStopTrack. Extends naturally as new tracking events
@@ -69,6 +78,50 @@ async function safeOrchestrate(
     });
     await markFailed(env, key, msg);
   }
+}
+
+/**
+ * Run the Stop Track handler under its lease (#259): claim the lease, run, then
+ * release it whether the handler succeeded or failed. The run is also passed
+ * to `waitUntil`, so if Garmin disconnects and the request is cancelled, the
+ * handler keeps up to 30 s to finish its checkpoints and release the lease.
+ * A failed claim is logged and the handler runs without a lease, as before.
+ */
+async function runStopTrack(
+  event: GarminEvent,
+  env: Env,
+  key: string,
+  watch: ProviderWatch | undefined,
+  waitUntil?: (p: Promise<unknown>) => void,
+): Promise<void> {
+  let claimed = false;
+  try {
+    await claimStopTrackLease(env, key);
+    claimed = true;
+  } catch (err) {
+    log({
+      event: "stop_track_lease_claim_failed",
+      level: "warn",
+      imei: event.imei,
+      key,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+  const run = (async () => {
+    try {
+      await safeOrchestrate(
+        "stop_track_handler",
+        () => handleStopTrack(event, env, key, watch),
+        env,
+        key,
+        event.imei,
+      );
+    } finally {
+      if (claimed) await releaseStopTrackLease(env, key);
+    }
+  })();
+  waitUntil?.(run);
+  await run;
 }
 
 /**
@@ -197,10 +250,15 @@ export function makeApp() {
     const allow = imeiAllowSet(c.env);
     const origin = new URL(c.req.url).origin;
     const waitUntil = requestWaitUntil(c);
+    let retry = false;
     for (const event of body.Events) {
-      await handleEvent(event, c.env, allow, origin, waitUntil);
+      if ((await handleEvent(event, c.env, allow, origin, waitUntil)) === "retry") retry = true;
     }
 
+    // The one exception to always-200 (#259): a Stop Track re-delivery that
+    // found its event's lease live. Garmin's retry is the control; the other
+    // events in this envelope are already done and replay as no-ops.
+    if (retry) return c.text("retry", 503);
     return c.text("ok", 200);
   });
 
@@ -244,7 +302,7 @@ async function handleEvent(
   allow: Set<string>,
   origin: string,
   waitUntil?: (p: Promise<unknown>) => void,
-): Promise<void> {
+): Promise<"retry" | void> {
   const sender = incoming.imei ? resolveSenderImei(incoming.imei, allow) : null;
   if (!sender) {
     log({ event: "imei_not_allowed", level: "warn", imei: incoming.imei });
@@ -293,6 +351,27 @@ async function handleEvent(
       key,
     });
     return;
+  }
+
+  // Stop Track lease (#259). A re-delivery while this event's handler may
+  // still be running gets 503, not 200: the first request can have been
+  // cancelled when Garmin gave up, leaving the lease behind with nothing to
+  // finish the post, and a 200 would end Garmin's retries. The TTL
+  // (STOP_TRACK_LEASE_TTL_SECONDS) bounds the 503s; the first retry after it
+  // resumes from the checkpoints. Only mc 12 is ever answered 503.
+  if (event.messageCode === 12) {
+    const lease = await readStopTrackLease(env, key);
+    if (lease) {
+      log({
+        event: "stop_track_lease_busy",
+        level: "warn",
+        imei: event.imei,
+        messageCode: event.messageCode,
+        key,
+        leaseAgeMs: Date.now() - lease.startedAt,
+      });
+      return "retry";
+    }
   }
 
   // First delivery (or partial-progress replay): seed/refresh the record.
@@ -365,13 +444,7 @@ async function handleEvent(
     if (event.messageCode === 4) {
       log({ event: "sos_received_ignored", level: "warn", imei: event.imei, key });
     } else if (event.messageCode === 12) {
-      await safeOrchestrate(
-        "stop_track_handler",
-        () => handleStopTrack(event, env, key, watch),
-        env,
-        key,
-        event.imei,
-      );
+      await runStopTrack(event, env, key, watch, waitUntil);
     } else if (event.messageCode === 10) {
       // Start Track — record the session's start timestamp so the next mc 12
       // (Stop Track) for this IMEI uses it as the MapShare KML query's d1

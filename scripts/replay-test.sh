@@ -164,7 +164,7 @@ cat <<EOF
 
 [4] If any side-effect count > 1, replay safety is broken — file a bug
     against P1-22 and inspect:
-        wrangler kv:key get --binding=TS_IDEMPOTENCY --env staging "idem:<key>"
+        pnpm exec wrangler kv key get --remote --binding=TS_IDEMPOTENCY --env staging "idem:<key>"
     The record's status + completedOps/opResults reveals which step
     re-executed.
 EOF

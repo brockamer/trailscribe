@@ -151,7 +151,7 @@ echo "Period key:  ledger:$YYYYMM"
 echo
 
 echo "--- Pre-campaign ledger ---"
-PRE=$(pnpm exec wrangler kv key get --binding=TS_LEDGER --env=staging "ledger:$YYYYMM" 2>/dev/null || echo "{}")
+PRE=$(pnpm exec wrangler kv key get --remote --binding=TS_LEDGER --env=staging "ledger:$YYYYMM" 2>/dev/null || echo "{}")
 echo "$PRE" | jq '{requests, usd_cost, post: .by_command.post}'
 PRE_POST_REQ=$(echo "$PRE" | jq -r '.by_command.post.requests // 0')
 PRE_POST_USD=$(echo "$PRE" | jq -r '.by_command.post.usd_cost // 0')
@@ -193,7 +193,7 @@ echo "--- Settling pause (10s for ledger writes to flush) ---"
 sleep 10
 
 echo "--- Post-campaign ledger ---"
-POST=$(pnpm exec wrangler kv key get --binding=TS_LEDGER --env=staging "ledger:$YYYYMM" 2>/dev/null || echo "{}")
+POST=$(pnpm exec wrangler kv key get --remote --binding=TS_LEDGER --env=staging "ledger:$YYYYMM" 2>/dev/null || echo "{}")
 echo "$POST" | jq '{requests, usd_cost, post: .by_command.post}'
 POST_POST_REQ=$(echo "$POST" | jq -r '.by_command.post.requests // 0')
 POST_POST_USD=$(echo "$POST" | jq -r '.by_command.post.usd_cost // 0')

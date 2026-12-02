@@ -68,7 +68,7 @@ All three keys are in the `TS_CACHE` KV namespace. Each holds a timestamp in mil
 
 To re-arm an alert by hand:
 
-1. Run `wrangler kv key delete <key> --binding TS_CACHE --env production`, with the key from the table (for example `alert:credit-refused:replicate`).
+1. Run `pnpm exec wrangler kv key delete <key> --remote --binding TS_CACHE --env production`, with the key from the table (for example `alert:credit-refused:replicate`).
 2. The next matching event alerts again.
 
 The mute key is written before the alert is sent. If the alert is delivered on no channel, the key is deleted again and the next check or refusal retries. If only some sends fail, the alert counts as delivered.

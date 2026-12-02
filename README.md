@@ -255,7 +255,7 @@ list-scan ledger queries actually start to bite. Full architecture in
 
 ### Quick start
 
-Prerequisites: Node ≥ 20, pnpm 9+ (via corepack), a Cloudflare account, and
+Prerequisites: Node ≥ 22.12, pnpm 9+ (via corepack), a Cloudflare account, and
 a [Garmin **inReach Professional** plan](https://www.garmin.com/en-US/p/837481/pn/010-D2242-SU/)
 — the IPC Outbound + Inbound APIs this depends on are not exposed on
 consumer plans. See [`docs/PRD.md`](docs/PRD.md) §8 for the tier-requirement

@@ -21,6 +21,8 @@ import { makeApp } from "../src/app.js";
 import { makeTestEnv } from "./helpers/env.js";
 import type { Env } from "../src/env.js";
 import { monthlyTotals } from "../src/core/ledger.js";
+import { readTrackNotes } from "../src/core/track-notes.js";
+import { markSessionStopped, recordSessionStart } from "../src/core/tracking.js";
 
 import { sendReply } from "../src/adapters/outbound/garmin-ipc-inbound.js";
 
@@ -613,5 +615,89 @@ describe("P1-16 !post — OpenRouter actual cost reaches the ledger (#162)", () 
     const snap = await monthlyTotals(env);
     // The env rates would give 0.192 for these tokens.
     expect(snap.usd_cost).toBe(0.0421);
+  });
+});
+
+describe("#300 !post during an open track", () => {
+  const IMEI = "123456789012345";
+  const TS = 1700000000000;
+  const gps = { lat: NATALIE_LAT, lon: NATALIE_LON };
+
+  function routeHappy() {
+    fetchSpy = makeFetchRouter([
+      {
+        match: (u) => u.includes("nominatim.openstreetmap.org"),
+        respond: () => jsonResponse({ display_name: "Lake Sabrina, Inyo County, Washington" }),
+      },
+      {
+        match: (u) => u.includes("api.open-meteo.com"),
+        respond: () =>
+          jsonResponse({ current: { temperature_2m: 46, wind_speed_10m: 8, weather_code: 0 } }),
+      },
+      {
+        match: (u) => u.includes("openrouter.ai"),
+        respond: () => jsonResponse(NARRATIVE_RESPONSE),
+      },
+      {
+        match: (u, i) => u.includes("api.github.com") && i?.method === "GET",
+        respond: () => new Response(null, { status: 404 }),
+      },
+      {
+        match: (u, i) => u.includes("api.github.com") && i?.method === "PUT",
+        respond: () => jsonResponse(PUBLISH_RESPONSE),
+      },
+    ]);
+    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch;
+  }
+
+  test("records title + journal URL with the device timeStamp", async () => {
+    routeHappy();
+    await recordSessionStart(env, IMEI, TS - 600_000);
+    await postIpc(envelope("!post at the lake", { ts: TS, gps }));
+    const { posts } = await readTrackNotes(env, IMEI);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ sentAt: TS, title: "Alpenglow at Lake Sabrina" });
+    expect(posts[0].url).toMatch(/^https:\/\/brockamer\.github\.io\/trailscribe-journal\//);
+  });
+
+  test("no open session: nothing recorded", async () => {
+    routeHappy();
+    await postIpc(envelope("!post at the lake", { ts: TS, gps }));
+    expect(sendReplyMock.mock.calls[0][1][0]).toMatch(/^Posted: /);
+    expect(await env.TS_TRACKS.get(`track_notes:${IMEI}`)).toBeNull();
+  });
+
+  test("stamped (stopped) session: nothing recorded", async () => {
+    routeHappy();
+    await recordSessionStart(env, IMEI, TS - 600_000);
+    await markSessionStopped(env, IMEI, { startedAt: TS - 600_000 }, TS - 1000);
+    await postIpc(envelope("!post at the lake", { ts: TS, gps }));
+    expect(await env.TS_TRACKS.get(`track_notes:${IMEI}`)).toBeNull();
+  });
+
+  test("replay of the same !post stores one post", async () => {
+    routeHappy();
+    await recordSessionStart(env, IMEI, TS - 600_000);
+    sendReplyMock.mockRejectedValueOnce(new Error("Garmin 503"));
+    await postIpc(envelope("!post at the lake", { ts: TS, gps }));
+    await postIpc(envelope("!post at the lake", { ts: TS, gps }));
+    expect(sendReplyMock).toHaveBeenCalledTimes(2);
+    expect(sendReplyMock.mock.calls[1][1][0]).toMatch(/^Posted: /);
+    expect((await readTrackNotes(env, IMEI)).posts).toHaveLength(1);
+  });
+
+  test("append failure never blocks the reply", async () => {
+    routeHappy();
+    await recordSessionStart(env, IMEI, TS - 600_000);
+    const realPut = env.TS_TRACKS.put.bind(env.TS_TRACKS);
+    vi.spyOn(env.TS_TRACKS, "put").mockImplementation(async (k, ...rest) => {
+      if (String(k).startsWith("track_notes:")) throw new Error("kv down");
+      return realPut(k, ...(rest as [never]));
+    });
+    await postIpc(envelope("!post at the lake", { ts: TS, gps }));
+    const [, messages] = sendReplyMock.mock.calls[0];
+    expect(messages[0]).toMatch(/^Posted: /);
+    const events = errSpy.mock.calls.map((c) => String(c[0]));
+    expect(events.some((l) => l.includes("track_post_record_failed"))).toBe(true);
   });
 });

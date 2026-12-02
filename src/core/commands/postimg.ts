@@ -36,6 +36,7 @@ import { type CivilTimeInfo, localTimeOfDay } from "../localtime.js";
 import { publishPost, publishPostWithImage } from "../../adapters/publish/github-pages.js";
 import { recordTransaction, recordImageTransaction } from "../ledger.js";
 import { appendEvent } from "../context.js";
+import { recordPostForOpenTrack } from "../tracking.js";
 import { withCheckpoint, markFailed } from "../idempotency.js";
 import { BUDGET_REJECTION_MESSAGE, ESTIMATED_POST_TOKENS, checkBudget } from "../budget.js";
 import { writeJob, type PostImgJob } from "../jobs.js";
@@ -124,9 +125,11 @@ export async function startPostImg(
     log({ event: "postimg_ledger_text_failed", level: "warn", imei, error: errMsg(err) });
   }
 
+  const sentAt = ctx.timeStamp ?? Date.now();
   const job: Omit<PostImgJob, "predictionId" | "createdAt"> = {
     kind: "postimg",
     imei,
+    sentAt,
     caption: cmd.caption,
     narrative: { title: narrative.title, haiku: narrative.haiku, body: narrative.body },
     lat,
@@ -134,7 +137,7 @@ export async function startPostImg(
     placeName,
     weather,
   };
-  const textOnly = () => publishTextOnly(env, idemKey, job);
+  const textOnly = () => publishTextOnly(env, idemKey, job, sentAt);
 
   const narrativeSubject = hasCaption
     ? undefined
@@ -209,6 +212,7 @@ export async function finishPostImg(args: {
   prediction: Pick<ReplicatePrediction, "id" | "status" | "output" | "error">;
 }): Promise<CommandResult> {
   const { env, idemKey, job, prediction } = args;
+  const sentAt = job.sentAt ?? job.createdAt;
 
   let image: Awaited<ReturnType<typeof fetchOutput>> | undefined;
   if (prediction.status === "succeeded") {
@@ -236,7 +240,7 @@ export async function finishPostImg(args: {
     });
   }
 
-  if (image === undefined) return publishTextOnly(env, idemKey, job);
+  if (image === undefined) return publishTextOnly(env, idemKey, job, sentAt);
 
   const paid = image;
   try {
@@ -275,6 +279,12 @@ export async function finishPostImg(args: {
   } catch (err) {
     return failPipeline(env, idemKey, "publish", err, job.imei);
   }
+  await recordPostForOpenTrack(env, job.imei, {
+    id: idemKey,
+    sentAt,
+    title: job.narrative.title,
+    url: published.url,
+  });
   await appendPostImgContext(env, job);
   return { body: `Posted: ${job.narrative.title}`, journalUrl: published.url };
 }
@@ -284,6 +294,7 @@ async function publishTextOnly(
   env: Env,
   idemKey: string,
   job: Omit<PostImgJob, "predictionId" | "createdAt">,
+  sentAt: number,
 ): Promise<CommandResult> {
   let published: { url: string };
   try {
@@ -302,6 +313,12 @@ async function publishTextOnly(
   } catch (err) {
     return failPipeline(env, idemKey, "publish", err, job.imei);
   }
+  await recordPostForOpenTrack(env, job.imei, {
+    id: idemKey,
+    sentAt,
+    title: job.narrative.title,
+    url: published.url,
+  });
   await appendPostImgContext(env, job);
   return { body: `Posted: ${job.narrative.title}${FALLBACK_SUFFIX}`, journalUrl: published.url };
 }

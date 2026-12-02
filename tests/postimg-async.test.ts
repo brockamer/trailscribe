@@ -2,12 +2,15 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { finishPostImg, startPostImg } from "../src/core/commands/postimg.js";
 import { readJob, writeJob, type PostImgJob } from "../src/core/jobs.js";
 import { monthlyTotals } from "../src/core/ledger.js";
+import { readTrackNotes } from "../src/core/track-notes.js";
+import { markSessionStopped, recordSessionStart } from "../src/core/tracking.js";
 import { makeTestEnv } from "./helpers/env.js";
 import type { Env } from "../src/env.js";
 
 const LAT = 37.1682;
 const LON = -118.5891;
 const KEY = "idem-key-1";
+const T = 1700000000000;
 const ORIGIN = "https://w.test";
 const originalFetch = globalThis.fetch;
 
@@ -251,5 +254,125 @@ describe("finishPostImg (#268)", () => {
     await finishPostImg({ env, idemKey: KEY, job: JOB, prediction: p });
     expect(commits()).toHaveLength(1);
     expect((await monthlyTotals(env)).image_requests).toBe(1);
+  });
+});
+
+describe("#300 !postimg records the post in the open track", () => {
+  const SUCCEEDED = {
+    id: "pred-1",
+    status: "succeeded",
+    output: "https://replicate.delivery/a.webp",
+  };
+  const IMEI = "123456789012345";
+
+  test("startPostImg writes sentAt = ctx.timeStamp on the job", async () => {
+    routeFetch();
+    await startPostImg({ type: "postimg", caption: "sunset" }, ctx());
+    expect((await readJob(env, KEY))?.sentAt).toBe(T);
+  });
+
+  test("finish with an open session records the post with job.sentAt", async () => {
+    await recordSessionStart(env, JOB.imei, T - 600_000);
+    routeFetch();
+    const r = await finishPostImg({
+      env,
+      idemKey: KEY,
+      job: { ...JOB, sentAt: T },
+      prediction: SUCCEEDED,
+    });
+    expect((await readTrackNotes(env, JOB.imei)).posts).toEqual([
+      { id: KEY, sentAt: T, title: "Sabrina Sunset", url: r.journalUrl },
+    ]);
+  });
+
+  test("legacy job without sentAt falls back to createdAt", async () => {
+    await recordSessionStart(env, JOB.imei, T - 600_000);
+    routeFetch();
+    await finishPostImg({
+      env,
+      idemKey: KEY,
+      job: { ...JOB, createdAt: T },
+      prediction: SUCCEEDED,
+    });
+    expect((await readTrackNotes(env, JOB.imei)).posts[0].sentAt).toBe(T);
+  });
+
+  test("text-only fallback in finish records the post", async () => {
+    await recordSessionStart(env, JOB.imei, T - 600_000);
+    routeFetch();
+    const r = await finishPostImg({
+      env,
+      idemKey: KEY,
+      job: { ...JOB, sentAt: T },
+      prediction: { id: "pred-1", status: "failed", error: "x" },
+    });
+    expect((await readTrackNotes(env, JOB.imei)).posts).toEqual([
+      { id: KEY, sentAt: T, title: "Sabrina Sunset", url: r.journalUrl },
+    ]);
+  });
+
+  test("legacy job without sentAt: finish text-only falls back to createdAt", async () => {
+    await recordSessionStart(env, JOB.imei, T - 600_000);
+    routeFetch();
+    const r = await finishPostImg({
+      env,
+      idemKey: KEY,
+      job: { ...JOB, createdAt: T },
+      prediction: { id: "pred-1", status: "failed", error: "x" },
+    });
+    expect((await readTrackNotes(env, JOB.imei)).posts).toEqual([
+      { id: KEY, sentAt: T, title: "Sabrina Sunset", url: r.journalUrl },
+    ]);
+  });
+
+  test("start-half text-only fallback records with ctx.timeStamp", async () => {
+    await recordSessionStart(env, IMEI, T - 600_000);
+    routeFetch({ replicateCreate: () => json({ detail: "boom" }, 500) });
+    await startPostImg({ type: "postimg", caption: "sunset" }, ctx());
+    expect((await readTrackNotes(env, IMEI)).posts[0]).toMatchObject({ id: KEY, sentAt: T });
+  });
+
+  test("postimg finishing after Stop stamp is not linked", async () => {
+    await recordSessionStart(env, JOB.imei, T - 600_000);
+    await markSessionStopped(env, JOB.imei, { startedAt: T - 600_000 }, T + 60_000);
+    routeFetch();
+    const r = await finishPostImg({
+      env,
+      idemKey: KEY,
+      job: { ...JOB, sentAt: T },
+      prediction: SUCCEEDED,
+    });
+    expect(r.body).toBe("Posted: Sabrina Sunset");
+    expect(await env.TS_TRACKS.get(`track_notes:${IMEI}`)).toBeNull();
+  });
+
+  test("finishPostImg twice stores one post", async () => {
+    await recordSessionStart(env, JOB.imei, T - 600_000);
+    routeFetch();
+    const args = { env, idemKey: KEY, job: { ...JOB, sentAt: T }, prediction: SUCCEEDED };
+    await finishPostImg(args);
+    await finishPostImg(args);
+    expect((await readTrackNotes(env, JOB.imei)).posts).toHaveLength(1);
+  });
+
+  test("append failure never blocks the finish", async () => {
+    await recordSessionStart(env, JOB.imei, T - 600_000);
+    const realPut = env.TS_TRACKS.put.bind(env.TS_TRACKS);
+    vi.spyOn(env.TS_TRACKS, "put").mockImplementation(async (k, ...rest) => {
+      if (String(k).startsWith("track_notes:")) throw new Error("kv down");
+      return realPut(k, ...(rest as [never]));
+    });
+    routeFetch();
+    const r = await finishPostImg({
+      env,
+      idemKey: KEY,
+      job: { ...JOB, sentAt: T },
+      prediction: SUCCEEDED,
+    });
+    expect(r.body).toBe("Posted: Sabrina Sunset");
+    const events = vi
+      .mocked(console.error)
+      .mock.calls.map((c) => (JSON.parse(String(c[0])) as { event: string }).event);
+    expect(events).toContain("track_post_record_failed");
   });
 });

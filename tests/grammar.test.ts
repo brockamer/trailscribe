@@ -1,6 +1,22 @@
 import { describe, test, expect } from "vitest";
 import { parseCommand, usageHint } from "../src/core/grammar.js";
 
+describe("parseCommand — !note (#300)", () => {
+  test("parses !note and its usage hint", () => {
+    expect(parseCommand("!note crossed the creek")).toEqual({
+      type: "note",
+      text: "crossed the creek",
+    });
+    expect(parseCommand("!NOTE  two  spaces ")).toEqual({ type: "note", text: "two  spaces" });
+    expect(parseCommand("!note")).toBeUndefined();
+    expect(usageHint("!note")).toEqual({
+      verb: "note",
+      text: "!note needs text. Example: !note crossed the creek at the second bridge",
+    });
+    expect(usageHint("!notes hi")).toBeUndefined();
+  });
+});
+
 describe("parseCommand — α-MVP commands", () => {
   test("parses !ping", () => {
     expect(parseCommand("!ping")).toEqual({ type: "ping" });
@@ -258,7 +274,17 @@ describe("usageHint — known verb with a missing or malformed argument (#294)",
   });
 
   test("every hint fits in one SMS (160 chars)", () => {
-    for (const m of ["!todo", "!drop", "!ai", "!camp", "!blast", "!mail", "!share", "!brief x"]) {
+    for (const m of [
+      "!todo",
+      "!drop",
+      "!note",
+      "!ai",
+      "!camp",
+      "!blast",
+      "!mail",
+      "!share",
+      "!brief x",
+    ]) {
       expect(usageHint(m)?.text.length).toBeLessThanOrEqual(160);
     }
   });

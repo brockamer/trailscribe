@@ -54,6 +54,19 @@ describe("job record (#268)", () => {
     expect(await readJob(env, KEY)).toEqual(JOB);
   });
 
+  test("sentAt round-trips, a missing sentAt reads valid, a non-number reads as undefined (#300)", async () => {
+    await writeJob(env, KEY, { ...JOB, sentAt: 1700000000000 });
+    expect((await readJob(env, KEY))?.sentAt).toBe(1700000000000);
+    await writeJob(env, KEY, JOB);
+    const legacy = await readJob(env, KEY);
+    expect(legacy).toBeDefined();
+    expect(legacy?.sentAt).toBeUndefined();
+    await env.TS_IDEMPOTENCY.put(`job:${KEY}`, JSON.stringify({ ...JOB, sentAt: "x" }));
+    const bad = await readJob(env, KEY);
+    expect(bad).toBeDefined();
+    expect(bad?.sentAt).toBeUndefined();
+  });
+
   test("absent reads as undefined", async () => {
     expect(await readJob(env, "nope")).toBeUndefined();
   });

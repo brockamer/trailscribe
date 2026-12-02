@@ -32,6 +32,8 @@ Living context file for Claude Code. Keep concise; update as decisions are made.
 
 **Shipped in Phase 2:** `!where`, `!weather`, `!drop`, `!brief`, `!ai`, `!camp`, `!blast`, `!share`, `!postimg`. The α-MVP deferral reasons remain in PRD §2 as history.
 
+**Shipped after Phase 2:** `!note <text>` (#300, track notes; PRD §8 D15).
+
 Parser is in `src/core/grammar.ts` (salvaged per Verdict B).
 
 ## Tech stack
@@ -60,6 +62,7 @@ src/
     context.ts                  # rolling window of recent positions/messages per IMEI
     ledger.ts                   # KV-backed ledger; real LLM token usage (post + track cost buckets, #173)
     tracking.ts                 # Mode B tracking sessions: mc=12 Stop Track → KML pull → post (#168)
+    track-notes.ts              # per-session !note text + post links for the Stop Track post (#300)
     track-metrics.ts            # distance/duration/elevation rollups from MapShare KML points
     units.ts                    # imperial rendering helpers (#195)
     budget.ts                   # daily token budget gate

@@ -14,6 +14,14 @@ import { log } from "../adapters/logging/worker-logs.js";
 import { reverseGeocode } from "../adapters/location/geocode.js";
 import { currentWeather } from "../adapters/location/weather.js";
 import { kmToMi, mToFt } from "./units.js";
+import {
+  appendTrackPost,
+  clearTrackNotes,
+  readTrackNotes,
+  selectSessionEntries,
+  type TrackOuting,
+  type TrackPostEntry,
+} from "./track-notes.js";
 
 const TRACK_RECORD_TTL_SECONDS = 60 * 60 * 24 * 365;
 const TRACK_START_TTL_SECONDS = 60 * 60 * 24;
@@ -23,8 +31,10 @@ const TRACK_EVENTS_TTL_SECONDS = 60 * 60 * 24 * 7;
 /** Bounded so one chatty device cannot grow the value past KV's 25 MB limit. */
 const TRACK_EVENTS_MAX = 25;
 
-interface TrackStartRecord {
+/** The `track_start:<imei>` value. `stoppedAt` is the Q6-A stamp set on Stop (#300). */
+export interface TrackStartRecord {
   startedAt: number;
+  stoppedAt?: number;
 }
 
 interface TrackIntervalRecord {
@@ -45,6 +55,9 @@ const trackEventsKey = (imei: string): string => `track_events:${imei}`;
  * 24h TTL covers any reasonable session length while ensuring stale starts
  * (e.g. battery died mid-session, never sent mc 12) don't bleed into the
  * next session.
+ *
+ * Writes a fresh record without `stoppedAt`, so a new Start reopens the
+ * session after a Stop stamped the old one (#300).
  */
 export async function recordSessionStart(env: Env, imei: string, startedAt: number): Promise<void> {
   await putJSON(
@@ -63,8 +76,66 @@ export async function readSessionStart(env: Env, imei: string): Promise<TrackSta
 }
 
 /**
+ * startedAt when a track_start record exists and is not stamped stopped; else
+ * null. `!note` uses this to tell whether a session is open (#300).
+ */
+export async function readOpenSessionStart(env: Env, imei: string): Promise<number | null> {
+  const rec = await readSessionStart(env, imei);
+  return rec && rec.stoppedAt === undefined ? rec.startedAt : null;
+}
+
+/**
+ * Best-effort (#300): when a session is open, append the post to its notes
+ * (idempotent by id). Never throws; a failure logs `track_post_record_failed`.
+ */
+export async function recordPostForOpenTrack(
+  env: Env,
+  imei: string,
+  post: TrackPostEntry,
+): Promise<void> {
+  try {
+    const startedAt = await readOpenSessionStart(env, imei);
+    if (startedAt === null) return;
+    await appendTrackPost(env, imei, startedAt, post);
+  } catch (err) {
+    log({
+      event: "track_post_record_failed",
+      level: "warn",
+      imei,
+      key: post.id,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+/**
+ * Q6-A (#300): stamp the session stopped so a `!note` arriving after Stop is
+ * refused even while the Stop flow is still running or has refused to post.
+ * Writes `{startedAt, stoppedAt}` with the 24h TTL; a no-op when the record is
+ * already stamped, so a re-delivered Stop writes once. Throws on KV failure.
+ * The write re-puts `track_start` with the 24h TTL, so the record now lives 24h
+ * from the Stop rather than from the Start. Harmless: a later Stop can still
+ * reuse the start time, as a re-delivery needs.
+ */
+export async function markSessionStopped(
+  env: Env,
+  imei: string,
+  record: TrackStartRecord,
+  stoppedAt: number,
+): Promise<void> {
+  if (record.stoppedAt !== undefined) return;
+  await putJSON(
+    env.TS_TRACKS,
+    trackStartKey(imei),
+    { startedAt: record.startedAt, stoppedAt },
+    { expirationTtl: TRACK_START_TTL_SECONDS },
+  );
+}
+
+/**
  * Delete the open-session start record after a successful Stop Track flow.
- * Idempotent — KV.delete is a no-op on missing keys.
+ * Idempotent — KV.delete is a no-op on missing keys. It also removes the
+ * Q6-A stop stamp, since the stamp lives in the same record.
  */
 export async function clearSessionStart(env: Env, imei: string): Promise<void> {
   await env.TS_TRACKS.delete(trackStartKey(imei));
@@ -216,6 +287,21 @@ export async function handleStopTrack(
     // Stop arrived without a preceding Start (operator pressed Stop twice,
     // device emitted Stop on its own, or Iridium delivered Stop before Start).
     const startRecord = await readSessionStart(env, event.imei);
+    // Q6-A (#300): stamp the session stopped before anything can refuse or
+    // fail, so a later `!note` is refused. A stamp failure must not block Stop.
+    if (startRecord) {
+      try {
+        await markSessionStopped(env, event.imei, startRecord, closedAt);
+      } catch (err) {
+        log({
+          event: "track_session_stop_stamp_failed",
+          level: "warn",
+          imei: event.imei,
+          idemKey,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
     // Read the device's last-known tracking interval (#201). Surfaced in
     // refusal SMS branches as a paren-tag when known — when the device has
     // autonomously bumped to a long interval (e.g. 14400s = 4h after
@@ -412,6 +498,7 @@ export async function handleStopTrack(
     // would most likely fail the same way, and "failed" would be false: the
     // post is live. The bare rethrow leaves `publish_track` incomplete, so the
     // re-delivery sends the success SMS again.
+    const outing = await readOutingBestEffort(env, event.imei, startedAt, closedAt, idemKey);
     let journalUrl: string | null = null;
     try {
       const narrative = await withCheckpoint(env, idemKey, "track_narrative", () =>
@@ -423,6 +510,8 @@ export async function handleStopTrack(
           weatherSummary: typeof weather === "string" ? weather : undefined,
           env,
           watch,
+          notes: outing.notes,
+          postTitles: outing.posts.map((p) => p.title),
         }),
       );
 
@@ -448,6 +537,7 @@ export async function handleStopTrack(
           endPlace: typeof endPlace === "string" ? endPlace : undefined,
           weather: typeof weather === "string" ? weather : undefined,
           env,
+          posts: outing.posts,
         }),
       );
       journalUrl = post.url;
@@ -516,10 +606,58 @@ export async function handleStopTrack(
       env,
     );
     // Clear the start marker so the next Stop Track without a fresh mc 10
-    // falls back to the lookback heuristic rather than re-using this session.
+    // refuses with "no active session" rather than re-using this session.
     await clearSessionStart(env, event.imei);
+    // Best-effort: the success reply is already sent, so a failure here must
+    // never throw (a re-run would send a second reply). The 24h TTL and the
+    // next session's startedAt prune are the backstop.
+    try {
+      await clearTrackNotes(env, event.imei);
+    } catch (err) {
+      log({
+        event: "track_notes_clear_failed",
+        level: "warn",
+        imei: event.imei,
+        idemKey,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
     return { sessionId, journalUrl };
   });
+}
+
+/**
+ * The session's notes and post links (#300). A store failure yields an empty
+ * outing: the post publishes without them rather than not at all.
+ */
+async function readOutingBestEffort(
+  env: Env,
+  imei: string,
+  startedAt: number,
+  closedAt: number,
+  idemKey: string,
+): Promise<TrackOuting> {
+  try {
+    const outing = selectSessionEntries(await readTrackNotes(env, imei), startedAt, closedAt);
+    log({
+      event: "track_outing",
+      level: "info",
+      imei,
+      idemKey,
+      noteCount: outing.notes.length,
+      postCount: outing.posts.length,
+    });
+    return outing;
+  } catch (err) {
+    log({
+      event: "track_notes_read_failed",
+      level: "warn",
+      imei,
+      idemKey,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return { notes: [], posts: [] };
+  }
 }
 
 /**

@@ -16,6 +16,7 @@ export type ParsedCommand =
   | { type: "where" }
   | { type: "weather" }
   | { type: "drop"; note: string }
+  | { type: "note"; text: string }
   | { type: "brief"; windowDays?: number }
   | { type: "ai"; question: string }
   | { type: "camp"; query: string }

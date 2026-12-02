@@ -24,10 +24,12 @@ gives the same single "pass" line as a clean scan, with no comparison against th
 Exceptions, each deliberate:
 - The path guard. A stranger's pull request touching .github/ or .claude/ is a stop, so a stranger's fork PR cannot change the
   checks and get a green required check. The guard reads only the PR's file list; it never loads or compares terms for a
-  stranger. A judged login's pull request is judged on its content like any other, except that one touching the check's own
-  files (.github/terms-check/, .github/workflows/terms-check.yml) or .claude/ is a stop: those still need the operator. Every
-  other .github/ change (deploy and CI workflows) by a judged login can go green and merge without the operator. This is a
-  tripwire against an agent editing the check by accident, not a wall: a judged login can already add any workflow.
+  stranger. A pull request by any login in TERMS_CHECK_LOGINS (the owner and any listed bot alike), from a branch of this
+  repository, is judged on its content like any other, except that one touching the check's own files
+  (.github/terms-check/, .github/workflows/terms-check.yml or .yaml) or .claude/ is a stop: those still need the operator.
+  Every other .github/ change (deploy and CI workflows) by such a login can go green and merge without the operator. A judged
+  login's pull request from a fork keeps the full guard, because the fork's owner can push to its head. This is a tripwire
+  against an agent editing the check by accident, not a wall: a judged login can already add any workflow.
 - When a judged login edits a stranger's issue, pull request or comment, only the edited text (title and body, or the comment
   body) is judged, and a judged login's label on a stranger's issue is judged: that is the operator's own publication.
 - Commits a judged login pushes onto a stranger's pull request are NOT judged. Commit author and committer emails can be forged
@@ -88,7 +90,7 @@ SWEEP_WINDOW = timedelta(hours=26)
 PROTECTED_DIRS = {".github", ".claude"}
 # What still needs the operator when a judged login changes it: the check itself and the agents' own settings.
 CHECK_PATHS = (".github/terms-check/", ".claude/")
-CHECK_FILES = {".github/workflows/terms-check.yml"}
+CHECK_FILES = {".github/workflows/terms-check.yml", ".github/workflows/terms-check.yaml"}
 
 
 class Incomplete(RuntimeError):
@@ -363,7 +365,8 @@ class Run:
             commits = self._paged(f"/repos/{self.repo}/pulls/{n}/commits", cap=MAX_PR_COMMITS)
             found |= self._scan_commits(commits, protect=False)  # a merge from main is diffed against its first parent
             found |= self._scan_files(files, protect=True)
-        else:
+        head_repo = (((pr.get("head") or {}).get("repo") or {}).get("full_name") or "").lower()
+        if not author_judged or head_repo != self.repo.lower():  # a stranger, or a head someone else can push to
             self.checks_changed |= any(_protected(f.get("filename")) or _protected(f.get("previous_filename")) for f in files)
         if found:
             self.hit("pull request", url)

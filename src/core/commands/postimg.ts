@@ -122,7 +122,13 @@ export async function startPostImg(
       return null;
     });
   } catch (err) {
-    log({ event: "postimg_ledger_text_failed", level: "warn", imei, error: errMsg(err) });
+    log({
+      event: "postimg_ledger_text_failed",
+      level: "warn",
+      key: idemKey,
+      imei,
+      error: errMsg(err),
+    });
   }
 
   const sentAt = ctx.timeStamp ?? Date.now();
@@ -172,6 +178,7 @@ export async function startPostImg(
     log({
       event: "image_gen_failed",
       level: "error",
+      key: idemKey,
       imei,
       stage: "create",
       error: errMsg(err),
@@ -222,6 +229,7 @@ export async function finishPostImg(args: {
       log({
         event: "image_gen_failed",
         level: "error",
+        key: idemKey,
         imei: job.imei,
         stage: "download",
         predictionId: prediction.id,
@@ -232,6 +240,7 @@ export async function finishPostImg(args: {
     log({
       event: "image_gen_failed",
       level: "error",
+      key: idemKey,
       imei: job.imei,
       stage: "render",
       predictionId: prediction.id,
@@ -252,6 +261,7 @@ export async function finishPostImg(args: {
     log({
       event: "postimg_ledger_image_failed",
       level: "warn",
+      key: idemKey,
       imei: job.imei,
       error: errMsg(err),
     });
@@ -285,7 +295,7 @@ export async function finishPostImg(args: {
     title: job.narrative.title,
     url: published.url,
   });
-  await appendPostImgContext(env, job);
+  await appendPostImgContext(env, idemKey, job);
   return { body: `Posted: ${job.narrative.title}`, journalUrl: published.url };
 }
 
@@ -319,12 +329,13 @@ async function publishTextOnly(
     title: job.narrative.title,
     url: published.url,
   });
-  await appendPostImgContext(env, job);
+  await appendPostImgContext(env, idemKey, job);
   return { body: `Posted: ${job.narrative.title}${FALLBACK_SUFFIX}`, journalUrl: published.url };
 }
 
 async function appendPostImgContext(
   env: Env,
+  idemKey: string,
   job: Pick<PostImgJob, "imei" | "lat" | "lon" | "caption">,
 ): Promise<void> {
   try {
@@ -343,6 +354,7 @@ async function appendPostImgContext(
     log({
       event: "postimg_context_append_failed",
       level: "warn",
+      key: idemKey,
       imei: job.imei,
       error: errMsg(err),
     });

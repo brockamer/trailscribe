@@ -184,12 +184,13 @@ describe("sendReply — retry semantics (5xx/429)", () => {
       .mockResolvedValueOnce(jsonResponse(504, { Code: 1 }));
 
     await expect(
-      sendReply("123456789012345", ["pong"], env, { delay: noDelay }),
+      sendReply("123456789012345", ["pong"], env, { delay: noDelay, key: "idem-3" }),
     ).rejects.toBeInstanceOf(IpcInboundError);
 
     expect(fetchSpy).toHaveBeenCalledTimes(4);
-    const events = loggedEvents().map((e) => e.event);
-    expect(events).toContain("reply_delivery_failed");
+    const failed = loggedEvents().filter((e) => e.event === "reply_delivery_failed");
+    expect(failed).toHaveLength(1);
+    expect(failed[0].key).toBe("idem-3"); // #319
   });
 
   test("network error (fetch rejects) is also retried", async () => {
@@ -237,6 +238,24 @@ describe("sendReply — success log (#249)", () => {
       [2, 2, pages[1]],
     ]);
     expect(sent[1].imei).toBe("123456789012345");
+  });
+
+  test("reply_sent carries key when given and has no key field when not (#319)", async () => {
+    fetchSpy.mockResolvedValue(jsonResponse(200, { count: 1 }));
+    await sendReply("123456789012345", ["a"], env, { delay: noDelay, key: "idem-1" });
+    await sendReply("123456789012345", ["b"], env, { delay: noDelay });
+    const sent = loggedEvents().filter((e) => e.event === "reply_sent");
+    expect(sent[0].key).toBe("idem-1");
+    expect("key" in sent[1]).toBe(false);
+  });
+
+  test("ipc_inbound_dry_run carries key when given and has no key field when not (#319)", async () => {
+    env = makeTestEnv({ IPC_INBOUND_DRY_RUN: "true" });
+    await sendReply("123456789012345", ["a"], env, { delay: noDelay, key: "idem-2" });
+    await sendReply("123456789012345", ["b"], env, { delay: noDelay });
+    const dry = loggedEvents().filter((e) => e.event === "ipc_inbound_dry_run");
+    expect(dry[0].key).toBe("idem-2");
+    expect("key" in dry[1]).toBe(false);
   });
 
   test("a page that fails is not logged as sent", async () => {

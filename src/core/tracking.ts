@@ -397,6 +397,7 @@ export async function handleStopTrack(
           ),
         ],
         env,
+        { key: idemKey },
       );
       return { skipped: "no_active_session" };
     }
@@ -440,6 +441,7 @@ export async function handleStopTrack(
           event.imei,
           [trackErrorReply(FETCH_ERROR_PREFIX, err, intervalRecord)],
           env,
+          { key: idemKey },
         );
       } catch (replyErr) {
         log({
@@ -464,6 +466,7 @@ export async function handleStopTrack(
           ),
         ],
         env,
+        { key: idemKey },
       );
       return { skipped: "no_pings" };
     }
@@ -497,6 +500,7 @@ export async function handleStopTrack(
           ),
         ],
         env,
+        { key: idemKey },
       );
       return { skipped: "too_brief" };
     }
@@ -654,6 +658,7 @@ export async function handleStopTrack(
             ),
           ],
           env,
+          { key: idemKey },
         );
       } catch (replyErr) {
         // `error`, not `warn`: this is the case where the device gets nothing.
@@ -676,6 +681,7 @@ export async function handleStopTrack(
         env,
       }),
       env,
+      { key: idemKey },
     );
     // Clear the start marker so the next Stop Track without a fresh mc 10
     // refuses with "no active session" rather than re-using this session.

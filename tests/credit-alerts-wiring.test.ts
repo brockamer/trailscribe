@@ -152,6 +152,7 @@ describe("route level", () => {
       IMEI_A,
       [expect.stringMatching(/^AI failed: HTTP 402/)],
       expect.anything(),
+      { key: expect.any(String) },
     );
     expect(exec.count()).toBeGreaterThan(0); // work went through ctx.waitUntil as a method
     await exec.drain();

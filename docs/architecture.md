@@ -228,6 +228,10 @@ there is no post, but a failure after the commit (for example, the KV
 checkpoint write) can leave one. `reply_send_failed` can follow a published
 post or a failed publish. Check `postimg_publish_failed` for the same `key` to
 tell the two apart; after a failed publish, the lost SMS was the error reply.
+If none of the three appears, look for `reply_sent` with the same `key`: it
+means Garmin accepted the send and the SMS waits for the device's next mailbox
+check (mc=20). `ipc_inbound_dry_run` with the same `key` means
+`IPC_INBOUND_DRY_RUN` was on, so no SMS was sent at all.
 To recover, check the journal first, then resend `!postimg`. A late callback
 plus a resend gives two posts.
 

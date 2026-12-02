@@ -35,6 +35,8 @@ export class IpcInboundError extends Error {
 }
 
 interface SendReplyOpts {
+  /** Idempotency key of the message this reply answers; logged on the send lines (#319). */
+  key?: string;
   /**
    * Sleep helper, injectable for tests. Defaults to a real `setTimeout` Promise.
    */
@@ -102,6 +104,7 @@ export async function sendReply(
     log({
       event: "ipc_inbound_dry_run",
       level: "info",
+      key: opts.key,
       imei,
       sender: env.IPC_INBOUND_SENDER,
       message_pages: messages.length,
@@ -117,13 +120,14 @@ export async function sendReply(
 
   let count = 0;
   for (const message of messages) {
-    await sendOne(url, imei, message, env, delay);
+    await sendOne(url, imei, message, env, delay, opts.key);
     count += 1;
     // The only server-side record of what the device received (#249): lets a
     // "the link was wrong" report be checked against the Worker.
     log({
       event: "reply_sent",
       level: "info",
+      key: opts.key,
       imei,
       page: count,
       pages: messages.length,
@@ -139,6 +143,7 @@ async function sendOne(
   message: string,
   env: Env,
   delay: (ms: number) => Promise<void>,
+  key?: string,
 ): Promise<void> {
   const body: IpcMessageBody = {
     Messages: [
@@ -190,6 +195,7 @@ async function sendOne(
       log({
         event: "auth_fail_outbound",
         level: "error",
+        key,
         status: res.status,
         code: errBody.Code ?? null,
       });
@@ -205,6 +211,7 @@ async function sendOne(
   log({
     event: "reply_delivery_failed",
     level: "error",
+    key,
     imei,
     status: lastErr?.status ?? null,
     code: lastErr?.code ?? null,

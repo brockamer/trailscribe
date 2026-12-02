@@ -75,7 +75,7 @@ async function safeOrchestrate(
  * Log a failed env check (#212): variable and rule names only, never values.
  * Level error, so it stands out from the routine warn-level drops.
  */
-function logEnvInvalid(path: string, problems: EnvProblem[]): void {
+export function logEnvInvalid(path: string, problems: EnvProblem[]): void {
   log({
     event: "env_invalid",
     level: "error",

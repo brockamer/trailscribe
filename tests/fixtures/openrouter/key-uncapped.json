@@ -1,0 +1,38 @@
+{
+  "_comment": "OpenRouter GET /api/v1/key response for #272. Field set and order recorded with a dev inference key on 2026-12-01; label, user/workspace ids and regions are redacted, and every amount is synthetic. A key with no cap: limit and limit_remaining are null (documented), so the poll has no balance to compare.",
+  "data": {
+    "label": "sk-or-v1-...redacted",
+    "is_management_key": false,
+    "is_provisioning_key": false,
+    "limit": null,
+    "limit_reset": null,
+    "limit_remaining": null,
+    "include_byok_in_limit": false,
+    "budgets": [],
+    "effective_budget": null,
+    "usage": 7.5,
+    "usage_daily": 0,
+    "usage_weekly": 0,
+    "usage_monthly": 0,
+    "byok_usage": 0,
+    "byok_usage_daily": 0,
+    "byok_usage_weekly": 0,
+    "byok_usage_monthly": 0,
+    "is_free_tier": false,
+    "expires_at": null,
+    "creator_user_id": "user_redacted",
+    "organization_id": null,
+    "workspace_id": "ws_redacted",
+    "allowed_data_regions": ["redacted"],
+    "free_model_daily_requests": {
+      "used": 0,
+      "limit": 1000,
+      "remaining": 1000
+    },
+    "rate_limit": {
+      "requests": -1,
+      "interval": "10s",
+      "note": "This field is deprecated and safe to ignore."
+    }
+  }
+}

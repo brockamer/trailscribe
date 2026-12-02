@@ -310,3 +310,75 @@ export function makeProviderWatch(
     },
   };
 }
+
+const LOW_KEY = "alert:credit-low:openrouter";
+
+function checkFailed(status: number, reason: string): void {
+  log({ event: "credit_check_failed", level: "warn", provider: "openrouter", status, reason });
+}
+
+/**
+ * Scheduled OpenRouter balance check (#272). Reads the key's remaining limit
+ * and alerts once when it falls under {@link LOW_WATER_USD}; the mute key has
+ * no TTL and is deleted once the balance is back at or above the mark.
+ * Never logs the API key or the response body. Never throws.
+ */
+export async function checkBalances(env: Env, fetchImpl: typeof fetch = fetch): Promise<void> {
+  try {
+    const url = `${env.LLM_BASE_URL.replace(/\/+$/, "")}/key`;
+    let res: Response;
+    try {
+      res = await fetchImpl(url, {
+        headers: { Authorization: `Bearer ${env.LLM_API_KEY}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+    } catch (e) {
+      checkFailed(0, e instanceof Error ? e.name : "fetch_error");
+      return;
+    }
+    if (res.status !== 200) {
+      checkFailed(res.status, "status");
+      return;
+    }
+    let body: unknown;
+    try {
+      body = await res.json();
+    } catch {
+      checkFailed(res.status, "not_json");
+      return;
+    }
+    const data = (body as { data?: unknown } | null)?.data;
+    if (typeof data !== "object" || data === null) {
+      checkFailed(res.status, "no_data");
+      return;
+    }
+    const remaining = (data as { limit_remaining?: unknown }).limit_remaining;
+    if (remaining === null) {
+      log({ event: "credit_check_uncapped", level: "info", provider: "openrouter" });
+      return;
+    }
+    if (typeof remaining !== "number" || !Number.isFinite(remaining)) {
+      checkFailed(res.status, "bad_limit_remaining");
+      return;
+    }
+    const muted = (await env.TS_CACHE.get(LOW_KEY)) !== null;
+    if (remaining < LOW_WATER_USD) {
+      if (!muted) {
+        await env.TS_CACHE.put(LOW_KEY, String(Date.now()));
+        await sendAlert(env, { provider: "openrouter", kind: "low", remainingUsd: remaining });
+        return;
+      }
+    } else if (muted) {
+      await env.TS_CACHE.delete(LOW_KEY);
+    }
+    log({
+      event: "credit_check_ok",
+      level: "info",
+      provider: "openrouter",
+      remaining,
+      muted: remaining < LOW_WATER_USD,
+    });
+  } catch (e) {
+    checkFailed(0, e instanceof Error ? e.name : "error");
+  }
+}

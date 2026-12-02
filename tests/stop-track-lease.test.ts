@@ -277,6 +277,19 @@ describe("Stop Track in-flight lease (#259)", () => {
     expect(logged("intercept_skipped")).toHaveLength(1);
   });
 
+  test("a one-step event (mc 0/10/11) is completed with a single KV write", async () => {
+    const env = makeTestEnv({ IMEI_ALLOWLIST: IMEI });
+    const put = vi.spyOn(env.TS_IDEMPOTENCY, "put");
+    const deliver = deliverer(env);
+    for (const messageCode of [0, 10, 11]) {
+      const ev: GarminEvent = { imei: IMEI, messageCode, timeStamp: STOP_EVENT.timeStamp };
+      const key = await idempotencyKey(ev);
+      expect((await deliver([ev])).status).toBe(200);
+      expect(put.mock.calls.filter((c) => c[0] === `idem:${key}`)).toHaveLength(1);
+      expect((await readRecord(env, key))?.status).toBe("completed");
+    }
+  });
+
   test("a 503'd envelope holding Start and Stop does not reopen the session on replay", async () => {
     const env = makeTestEnv({ IMEI_ALLOWLIST: IMEI });
     const { publishSpy } = await stubHappyPath(env);

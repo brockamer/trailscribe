@@ -152,8 +152,9 @@ describe("P1-01 — messageCode guard (Guard 1)", () => {
     expect(sendReplyMock).not.toHaveBeenCalled();
 
     expect(kvSize(env.TS_IDEMPOTENCY)).toBe(1);
+    // Completed after dispatch (#259), so a re-delivered envelope replays it as a no-op.
     const rec = await readIdemRecord(breadcrumb.Events[0]);
-    expect(rec?.status).toBe("received");
+    expect(rec?.status).toBe("completed");
 
     const events = loggedEvents().map((e) => e.event);
     expect(events).toContain("non_free_text");
@@ -169,7 +170,7 @@ describe("P1-01 — messageCode guard (Guard 1)", () => {
 
     expect(kvSize(env.TS_IDEMPOTENCY)).toBe(1);
     const rec = await readIdemRecord(sos.Events[0]);
-    expect(rec?.status).toBe("received");
+    expect(rec?.status).toBe("completed");
 
     const events = loggedEvents().map((e) => e.event);
     expect(events).toContain("sos_received_ignored");

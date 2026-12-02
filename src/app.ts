@@ -377,8 +377,10 @@ async function handleEvent(
   // First delivery (or partial-progress replay): seed/refresh the record.
   // Subsequent withCheckpoint calls and the terminal markCompleted/markFailed
   // overwrite this entry, preserving any completedOps/opResults from a prior
-  // partial run.
-  if (!existing) {
+  // partial run. Other codes skip the seed: they finish in one step and are
+  // completed below with a single write (KV allows about one write per second
+  // per key, #259).
+  if (!existing && (event.messageCode === 3 || event.messageCode === 12)) {
     await writeRecord(env, key, { status: "received", receivedAt: Date.now() });
   }
 

@@ -269,18 +269,42 @@ describe("sendAlert", () => {
     expect(logged("credit_alert_send_failed")).toEqual([
       expect.objectContaining({ channel: "inreach", imei: IMEI_B }),
     ]);
+    expect(logged("credit_alert_sent")[0]).toMatchObject({
+      channels: expect.arrayContaining(["inreach"]),
+    });
   });
   test("email failure: resolves, logs credit_alert_send_failed, inReach still sent", async () => {
     resendStatus = 401;
-    await expect(sendAlert(prodEnv(), refusal)).resolves.toBeUndefined();
+    await expect(sendAlert(prodEnv(), refusal)).resolves.toEqual({ delivered: ["inreach"] });
     expect(logged("credit_alert_send_failed")[0]).toMatchObject({ channel: "email" });
     expect(ipcReqs()).toHaveLength(2);
   });
   test("never throws when both channels fail", async () => {
     ipcStatus = () => 422;
     resendStatus = 401;
-    await expect(sendAlert(prodEnv(), refusal)).resolves.toBeUndefined();
-    expect(logged("credit_alert_sent")[0]).toMatchObject({ channels: [] });
+    await expect(sendAlert(prodEnv(), refusal)).resolves.toEqual({ delivered: [] });
+    expect(logged("credit_alert_sent")).toHaveLength(0);
+    expect(logged("credit_alert_undelivered")[0]).toMatchObject({
+      level: "error",
+      provider: "openrouter",
+      kind: "refusal",
+    });
+  });
+  test("a refusal delivered on no channel deletes its key", async () => {
+    ipcStatus = () => 422;
+    resendStatus = 401;
+    const env = prodEnv();
+    await raiseCreditAlert(env, refusal);
+    expect(await env.TS_CACHE.get("alert:credit-refused:openrouter")).toBeNull();
+    expect(logged("credit_alert_undelivered")).toHaveLength(1);
+  });
+  test("a warning delivered on no channel deletes its key", async () => {
+    ipcStatus = () => 422;
+    resendStatus = 401;
+    const env = prodEnv();
+    await raiseCreditAlert(env, { provider: "replicate", kind: "warning" });
+    expect(await env.TS_CACHE.get("alert:credit-warned:replicate")).toBeNull();
+    expect(logged("credit_alert_undelivered")).toHaveLength(1);
   });
   test("a low alert logs the remaining amount", async () => {
     await sendAlert(prodEnv(), { provider: "openrouter", kind: "low", remainingUsd: 3.21 });

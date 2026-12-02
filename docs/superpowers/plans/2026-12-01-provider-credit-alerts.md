@@ -131,7 +131,7 @@
   - `export function classifyReplicate(err: unknown): CallTimeKind | null`
   - `export function alertCopy(alert: CreditAlert): { sms: string; subject: string; body: string }`
   - `export async function sendAlert(env: Env, alert: CreditAlert): Promise<void>`
-  - `export async function raiseCreditAlert(env: Env, alert: Exclude<CreditAlert, { kind: "low" }>): Promise<void>`. This is spec §6.1's `raiseCreditRefusal`, covering refusals and warnings.
+  - `export async function raiseCreditAlert(env: Env, alert: Exclude<CreditAlert, { kind: "low" }>): Promise<void>`. Spec §6.1 first named it `raiseCreditRefusal`; it covers refusals and warnings.
   - `export async function clearCreditRefusal(env: Env, provider: CreditProvider): Promise<void>`
   - `export function makeProviderWatch(env: Env, waitUntil: (p: Promise<unknown>) => void): ProviderWatch`
 

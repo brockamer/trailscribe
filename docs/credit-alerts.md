@@ -71,22 +71,23 @@ To re-arm an alert by hand:
 1. Run `wrangler kv key delete <key> --binding TS_CACHE --env production`, with the key from the table (for example `alert:credit-refused:replicate`).
 2. The next matching event alerts again.
 
-The mute key is written before the alert is sent. If the send fails, the alert is not retried until the mute clears.
+The mute key is written before the alert is sent. If the alert is delivered on no channel, the key is deleted again and the next check or refusal retries. If only some sends fail, the alert counts as delivered.
 
 ## Log events
 
-Search Workers Logs for `credit_alert_*` and `credit_check_*`. Alerts and checks run after the webhook answer, so a failure here never delays Garmin.
+Search Workers Logs for `credit_alert_*` and `credit_check_*`. Call-time alerts run alongside the webhook answer, in `waitUntil`, and never delay it. Alert sends have no fetch timeout of their own. A call-time alert still sending at Cloudflare's 30-second `waitUntil` limit is cut off; its mute may then stay without a log line, and is cleared by the next success (refusal) or its 7-day TTL.
 
-| Event                      | Level | Meaning                                                                                                                                             |
-| -------------------------- | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `credit_alert_sent`        | info  | An alert went out. Fields: `provider`, `kind` (`low`, `refusal` or `warning`), `channels` (those that delivered), and `remaining` for `low` alerts. |
-| `credit_alert_muted`       | info  | A refusal or warning was seen but its mute key is set. Nothing sent.                                                                                |
-| `credit_alert_no_email`    | warn  | The `alerts` alias is missing or invalid. inReach still goes out.                                                                                   |
-| `credit_alert_send_failed` | error | A send or a KV step failed. Fields: `provider`, `kind`, `channel`, `error`, and `imei` for inReach.                                                 |
-| `credit_alert_suppressed`  | info  | Not production, so nothing was sent. Fields: `provider`, `kind`, `text`.                                                                            |
-| `credit_check_ok`          | info  | The check read the key. Fields: `provider`, `remaining`, `muted` (true when under $5).                                                              |
-| `credit_check_uncapped`    | info  | The key has no limit (`limit_remaining` is null). Nothing to check.                                                                                 |
-| `credit_check_failed`      | warn  | The check could not read the key. Fields: `provider`, `status` (0 if no HTTP answer), `reason`.                                                     |
+| Event                      | Level | Meaning                                                                                                                                                                    |
+| -------------------------- | ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `credit_alert_sent`        | info  | At least one channel delivered the alert. Fields: `provider`, `kind` (`low`, `refusal` or `warning`), `channels` (those that delivered), and `remaining` for `low` alerts. |
+| `credit_alert_undelivered` | error | No channel delivered the alert. The mute was removed, so the next check or refusal retries. Fields: `provider`, `kind`, and `remaining` for `low` alerts.                  |
+| `credit_alert_muted`       | info  | A refusal or warning was seen but its mute key is set. Nothing sent.                                                                                                       |
+| `credit_alert_no_email`    | warn  | The `alerts` alias is missing or invalid. inReach still goes out.                                                                                                          |
+| `credit_alert_send_failed` | error | A send or a KV step failed. Fields: `provider`, `kind`, `channel`, `error`, and `imei` for inReach (`kind` is `refusal` when a success could not clear the refusal mute).  |
+| `credit_alert_suppressed`  | info  | Not production, so nothing was sent. Fields: `provider`, `kind`, `text`.                                                                                                   |
+| `credit_check_ok`          | info  | The check read the key. Fields: `provider`, `remaining`, `muted` (true when under $5).                                                                                     |
+| `credit_check_uncapped`    | info  | The key has no limit (`limit_remaining` is null). Nothing to check.                                                                                                        |
+| `credit_check_failed`      | warn  | The check could not read the key. Fields: `provider`, `status` (0 if no HTTP answer), `reason`.                                                                            |
 
 `credit_alert_send_failed` carries one of four `channel` values:
 

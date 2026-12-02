@@ -113,7 +113,7 @@ request through `waitUntil`, so it never delays the answer to Garmin.
   `status === 429` and the message or `providerResponse` contains `credit`; otherwise `null`.
   `classifyOpenRouter` returns `"refusal"` or `null`.
 - `makeProviderWatch(env, waitUntil)`: returns a `ProviderWatch`. `creditError(provider, detail)` schedules
-  `raiseCreditRefusal` with `waitUntil`; `success(provider)` schedules `clearCreditRefusal` with `waitUntil`.
+  `raiseCreditAlert` with `waitUntil`; `success(provider)` schedules `clearCreditRefusal` with `waitUntil`.
   Neither awaits on the request path.
 - `checkBalances(env)`: the cron body (§6.3).
 - `sendAlert(env, alert)`: sends the email and the inReach message in parallel (`Promise.allSettled`) and logs
@@ -132,7 +132,9 @@ request through `waitUntil`, so it never delays the answer to Garmin.
 3. On a classified error, the alert code reads the kind's key in `TS_CACHE`:
    `alert:credit-refused:<provider>` for a refusal, `alert:credit-warned:<provider>` for a warning. If the key
    exists, it logs `credit_alert_muted` and stops. Otherwise it writes the key (TTL 7 days for both) and then
-   sends. It writes **before** sending, so a second failure that arrives during the send is muted.
+   sends. It writes **before** sending, so a second failure that arrives during the send is muted. If the alert
+   was delivered on no channel in production, it deletes the key and logs `credit_alert_undelivered`, so the next
+   refusal or warning tries again.
 4. On success, `clearCreditRefusal` deletes `alert:credit-refused:<provider>` if it exists (one KV read per
    provider call, in `waitUntil`). It never touches `alert:credit-warned:*`: a Replicate balance under $10
    still serves single predictions, so a success says nothing about the warning.
@@ -151,13 +153,13 @@ a failure logs `env_invalid` and stops. It then runs `ctx.waitUntil(checkBalance
 `checkBalances` calls `GET {LLM_BASE_URL}/key` with `Authorization: Bearer <LLM_API_KEY>`, a 10 s timeout and
 no retry. The next run is 6 h away, so one failure is acceptable.
 
-| Response                                                                      | Action                                                                            |
-| ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| Network error, non-200, or a body without `data`                              | Log `credit_check_failed` with the status; no alert                               |
-| `data.limit_remaining` is `null`                                              | Log `credit_check_uncapped`; no alert (the call-time path still covers a refusal) |
-| `limit_remaining < LOW_WATER_USD` and `alert:credit-low:openrouter` is absent | Write the key (no TTL), send the low-balance alert, log `credit_alert_sent`       |
-| `limit_remaining < LOW_WATER_USD` and the key exists                          | Log `credit_check_ok` with `muted: true`                                          |
-| `limit_remaining >= LOW_WATER_USD`                                            | Delete the key if present (re-arm); log `credit_check_ok`                         |
+| Response                                                                      | Action                                                                                                                                               |
+| ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Network error, non-200, or a body without `data`                              | Log `credit_check_failed` with the status; no alert                                                                                                  |
+| `data.limit_remaining` is `null`                                              | Log `credit_check_uncapped`; no alert (the call-time path still covers a refusal)                                                                    |
+| `limit_remaining < LOW_WATER_USD` and `alert:credit-low:openrouter` is absent | Write the key (no TTL), send the low-balance alert, log `credit_alert_sent`. Delivered on no channel: delete the key, log `credit_alert_undelivered` |
+| `limit_remaining < LOW_WATER_USD` and the key exists                          | Log `credit_check_ok` with `muted: true`                                                                                                             |
+| `limit_remaining >= LOW_WATER_USD`                                            | Delete the key if present (re-arm); log `credit_check_ok`                                                                                            |
 
 The low-balance key has no TTL by design: one crossing gets one alert, however long the balance stays low.
 
@@ -246,7 +248,8 @@ More: <doc link>
 
 ### 6.6 Logging
 
-New events: `credit_alert_sent` (provider, kind, channels), `credit_alert_muted`, `credit_alert_no_email`,
+New events: `credit_alert_sent` (provider, kind, channels), `credit_alert_undelivered` (error; no channel delivered, the
+mute key was deleted), `credit_alert_muted`, `credit_alert_no_email`,
 `credit_alert_send_failed` (channel, error), `credit_check_ok` (provider, remaining, muted),
 `credit_check_failed` (status), `credit_check_uncapped`, `credit_alert_suppressed` (outside production). Workers Logs are private, so a balance may be logged.
 The key and the response body are never logged.

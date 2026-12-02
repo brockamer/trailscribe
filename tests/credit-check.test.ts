@@ -16,6 +16,8 @@ const withLimit = (v: unknown) => JSON.stringify({ data: { limit_remaining: v } 
 let logSpy: ReturnType<typeof vi.spyOn>;
 let errSpy: ReturnType<typeof vi.spyOn>;
 let sends: string[];
+let mailStatus: number;
+let ipcStatus: (imei: string) => number;
 
 function lines(): Array<Record<string, unknown>> {
   return [...logSpy.mock.calls, ...errSpy.mock.calls].map(
@@ -35,17 +37,24 @@ function prodEnv(over: Partial<Env> = {}): Env {
 
 beforeEach(() => {
   sends = [];
+  mailStatus = 200;
+  ipcStatus = () => 200;
   logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
   errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
   globalThis.fetch = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
     const u = typeof url === "string" ? url : url.toString();
     if (u.includes("ipcinbound.inreachapp.com")) {
-      const b = JSON.parse(String(init?.body)) as { Messages: Array<{ Message: string }> };
+      const b = JSON.parse(String(init?.body)) as {
+        Messages: Array<{ Message: string; Recipients: string[] }>;
+      };
+      const st = ipcStatus(b.Messages[0].Recipients[0]);
+      if (st !== 200) return new Response("{}", { status: st });
       sends.push(`ipc:${b.Messages[0].Message}`);
       return new Response('{"count":1}', { status: 200 });
     }
     if (u === "https://api.resend.com/emails") {
       const b = JSON.parse(String(init?.body)) as { subject: string };
+      if (mailStatus !== 200) return new Response("{}", { status: mailStatus });
       sends.push(`mail:${b.subject}`);
       return new Response('{"id":"e"}', { status: 200 });
     }
@@ -79,6 +88,34 @@ describe("checkBalances", () => {
     expect(sends.some((s) => s.startsWith("ipc:") && s.includes("$3.21"))).toBe(true);
     expect(sends).toContain("mail:TrailScribe: OpenRouter credit low ($3.21 left)");
     expect(logged("credit_alert_sent")[0]).toMatchObject({ provider: "openrouter", kind: "low" });
+  });
+
+  test("low, both channels failing: undelivered, key absent, next run alerts again", async () => {
+    mailStatus = 401;
+    ipcStatus = () => 422;
+    const env = prodEnv({ IMEI_ALLOWLIST: `${IMEI},999999999999999` });
+    const f = vi.fn(okResponse(fixture("key-low.json"))) as unknown as typeof fetch;
+    await checkBalances(env, f);
+    expect(logged("credit_alert_undelivered")[0]).toMatchObject({
+      level: "error",
+      provider: "openrouter",
+      kind: "low",
+      remaining: 3.21,
+    });
+    expect(logged("credit_alert_sent")).toHaveLength(0);
+    expect(await env.TS_CACHE.get(KEY)).toBeNull();
+    await checkBalances(env, f);
+    expect(logged("credit_alert_undelivered")).toHaveLength(2);
+  });
+
+  test("low, email failing but one IMEI succeeding: sent via inreach, key present", async () => {
+    mailStatus = 401;
+    ipcStatus = (imei) => (imei === IMEI ? 200 : 422);
+    const env = prodEnv({ IMEI_ALLOWLIST: `${IMEI},999999999999999` });
+    await checkBalances(env, vi.fn(okResponse(fixture("key-low.json"))) as unknown as typeof fetch);
+    expect(logged("credit_alert_sent")[0]).toMatchObject({ channels: ["inreach"] });
+    expect(logged("credit_alert_undelivered")).toHaveLength(0);
+    expect(await env.TS_CACHE.get(KEY)).not.toBeNull();
   });
 
   test("low with the key present: muted", async () => {

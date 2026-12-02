@@ -154,7 +154,10 @@ function alertEmails(env: Env): string[] {
   }
 }
 
-type Delivery = { channel: "email" | "inreach"; imei?: string; task: Promise<unknown> };
+/** A channel an alert can be delivered on. */
+export type Channel = "email" | "inreach";
+
+type Delivery = { channel: Channel; imei?: string; task: Promise<unknown> };
 
 function startDeliveries(env: Env, copy: ReturnType<typeof alertCopy>, to: string[]): Delivery[] {
   const out: Delivery[] = to.map((addr) => ({
@@ -169,9 +172,10 @@ function startDeliveries(env: Env, copy: ReturnType<typeof alertCopy>, to: strin
 
 /**
  * Send one alert by email (the `alerts` alias) and inReach (every allowlisted
- * IMEI), in parallel. Outside production it only logs. Never throws.
+ * IMEI), in parallel. Outside production it only logs and delivers nothing.
+ * Returns the channels that delivered at least once. Never throws.
  */
-export async function sendAlert(env: Env, alert: CreditAlert): Promise<void> {
+export async function sendAlert(env: Env, alert: CreditAlert): Promise<{ delivered: Channel[] }> {
   try {
     const copy = alertCopy(alert);
     if (env.TRAILSCRIBE_ENV !== "production") {
@@ -182,7 +186,7 @@ export async function sendAlert(env: Env, alert: CreditAlert): Promise<void> {
         kind: alert.kind,
         text: copy.sms,
       });
-      return;
+      return { delivered: [] };
     }
     const to = alertEmails(env);
     if (to.length === 0) {
@@ -190,11 +194,11 @@ export async function sendAlert(env: Env, alert: CreditAlert): Promise<void> {
     }
     const deliveries = startDeliveries(env, copy, to);
     const results = await Promise.allSettled(deliveries.map((d) => d.task));
-    const delivered = new Set<string>();
+    const ok = new Set<Channel>();
     results.forEach((r, i) => {
       const d = deliveries[i];
       if (r.status === "fulfilled") {
-        delivered.add(d.channel);
+        ok.add(d.channel);
         return;
       }
       log({
@@ -207,14 +211,18 @@ export async function sendAlert(env: Env, alert: CreditAlert): Promise<void> {
         error: r.reason instanceof Error ? r.reason.message : String(r.reason),
       });
     });
-    log({
-      event: "credit_alert_sent",
-      level: "info",
+    const channels = (["email", "inreach"] as const).filter((c) => ok.has(c));
+    const fields = {
       provider: alert.provider,
       kind: alert.kind,
-      channels: ["email", "inreach"].filter((c) => delivered.has(c)),
       ...(alert.kind === "low" ? { remaining: alert.remainingUsd } : {}),
-    });
+    };
+    if (channels.length === 0) {
+      log({ event: "credit_alert_undelivered", level: "error", ...fields });
+    } else {
+      log({ event: "credit_alert_sent", level: "info", ...fields, channels });
+    }
+    return { delivered: channels };
   } catch (e) {
     log({
       event: "credit_alert_send_failed",
@@ -224,12 +232,14 @@ export async function sendAlert(env: Env, alert: CreditAlert): Promise<void> {
       channel: "alert",
       error: e instanceof Error ? e.message : String(e),
     });
+    return { delivered: [] };
   }
 }
 
 /**
  * Raise a call-time alert (refusal or warning) once per 7 days. The mute key is
- * written before sending. Never throws.
+ * written before sending and deleted again in production if no channel
+ * delivered, so the next event retries. Never throws.
  */
 export async function raiseCreditAlert(
   env: Env,
@@ -261,7 +271,21 @@ export async function raiseCreditAlert(
     });
     return;
   }
-  await sendAlert(env, alert);
+  const { delivered } = await sendAlert(env, alert);
+  if (delivered.length === 0 && env.TRAILSCRIBE_ENV === "production") {
+    try {
+      await env.TS_CACHE.delete(key);
+    } catch (e) {
+      log({
+        event: "credit_alert_send_failed",
+        level: "error",
+        provider: alert.provider,
+        kind: alert.kind,
+        channel: "kv",
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }
 }
 
 /** A success from `provider` ends its refusal mute. Warnings are not cleared. Never throws. */
@@ -274,6 +298,7 @@ export async function clearCreditRefusal(env: Env, provider: CreditProvider): Pr
       event: "credit_alert_send_failed",
       level: "error",
       provider,
+      kind: "refusal",
       channel: "kv",
       error: e instanceof Error ? e.message : String(e),
     });
@@ -365,7 +390,25 @@ export async function checkBalances(env: Env, fetchImpl: typeof fetch = fetch): 
     if (remaining < LOW_WATER_USD) {
       if (!muted) {
         await env.TS_CACHE.put(LOW_KEY, String(Date.now()));
-        await sendAlert(env, { provider: "openrouter", kind: "low", remainingUsd: remaining });
+        const { delivered } = await sendAlert(env, {
+          provider: "openrouter",
+          kind: "low",
+          remainingUsd: remaining,
+        });
+        if (delivered.length === 0 && env.TRAILSCRIBE_ENV === "production") {
+          try {
+            await env.TS_CACHE.delete(LOW_KEY);
+          } catch (e) {
+            log({
+              event: "credit_alert_send_failed",
+              level: "error",
+              provider: "openrouter",
+              kind: "low",
+              channel: "kv",
+              error: e instanceof Error ? e.message : String(e),
+            });
+          }
+        }
         return;
       }
     } else if (muted) {

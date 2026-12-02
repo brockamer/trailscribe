@@ -12,7 +12,7 @@ per environment (staging, production).
 > ID. Account ID for this project: `d445b6851a9736b713eca837cf6254fd`.
 
 - Cloudflare account ([dash.cloudflare.com](https://dash.cloudflare.com))
-- Node ≥20 and pnpm 9+ (via `corepack enable`)
+- Node ≥22.12 and pnpm 9+ (via `corepack enable`)
 - Wrangler CLI (installed as a dev dep; use `pnpm wrangler ...`)
 - Authenticated: `pnpm wrangler login`
 - Verify: `pnpm wrangler whoami` prints your account ID and email

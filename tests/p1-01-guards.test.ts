@@ -239,5 +239,7 @@ describe("P1-01 — parse + orchestrate failure paths", () => {
 
     const events = loggedEvents().map((e) => e.event);
     expect(events).toContain("reply_send_failed");
+    const failed = loggedEvents().find((e) => e.event === "reply_send_failed");
+    expect(failed?.key).toBe(await idempotencyKey(freeTextPing.Events[0]));
   });
 });

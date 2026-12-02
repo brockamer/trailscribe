@@ -297,7 +297,7 @@ function renderLocation(a: {
 
 function renderMarkdown(a: RenderArgs): string {
   const lines: string[] = ["---"];
-  lines.push(`title: ${quoteYaml(a.title)}`);
+  lines.push(`title: ${quoteYaml(escapeJournalText(a.title))}`);
   lines.push(`date: ${a.date}`);
   const location = renderLocation({ ...a, place: a.placeName });
   if (location) lines.push(location);
@@ -306,9 +306,9 @@ function renderMarkdown(a: RenderArgs): string {
   }
   lines.push("tags: [trailscribe]");
   lines.push("---");
-  lines.push(formatHaiku(a.haiku));
+  lines.push(formatHaiku(escapeJournalText(a.haiku)));
   lines.push("");
-  lines.push(a.body);
+  lines.push(escapeJournalText(a.body));
   return lines.join("\n");
 }
 
@@ -323,13 +323,75 @@ function renderUrl(
     .replaceAll("{slug}", parts.slug);
 }
 
+/** The characters `escapeJournalText` replaces, with their HTML entities. */
+const JOURNAL_ENTITIES: Readonly<Record<string, string>> = {
+  "{": "&#123;",
+  "<": "&lt;",
+  "[": "&#91;",
+  "]": "&#93;",
+  "\\": "&#92;",
+};
+
+/**
+ * Make generated text inert in a journal post (#322). The journal is built by
+ * the legacy GitHub Pages builder (Jekyll 3.10, Liquid 4.0.4, kramdown 2.4.0
+ * with GFM input). Jekyll runs Liquid over every post body before Markdown,
+ * and the theme renders `page.title | markdownify`, so generated text must not
+ * carry:
+ * - Liquid: `{{ … }}` or `{% … %}` would be evaluated, and an unknown tag fails
+ *   the whole Pages build;
+ * - HTML: any `<tag>` would render as markup;
+ * - kramdown attribute lists: `{: onmouseover="…"}` after a block, or
+ *   `*x*{: onclick="…"}` after a span, adds an HTML attribute;
+ * - links: `[x](javascript:…)` or a `[r]: javascript:…` definition renders a
+ *   live link.
+ *
+ * Each `{`, `<`, `[`, `]` and `\` becomes an HTML entity: Liquid and kramdown
+ * see no syntax, and the browser shows the original character. `>`, `&`, `*`,
+ * `_` and line breaks are left alone, so emphasis, blockquotes and the haiku's
+ * line breaks still work. Escaping each value, rather than wrapping the body in
+ * `{% raw %}`, cannot be undone by text that itself contains `{% endraw %}`.
+ * Known limit: inside a Markdown code span an entity shows as written.
+ */
+export function escapeJournalText(s: string): string {
+  return s.replace(/[{<[\]\\]/g, (c) => JOURNAL_ENTITIES[c]);
+}
+
+/** Collapse every line break to one space: these front-matter values are single lines. */
+function oneLine(s: string): string {
+  return s.replace(/[\r\n\u0085\u2028\u2029]+/g, " ");
+}
+
+/**
+ * Characters YAML forbids in a double-quoted scalar (#322). Psych rejects them,
+ * and Jekyll 3.10 then drops the whole front matter (title, date, location)
+ * without failing the build, so the post's URL moves on the next rebuild.
+ */
+const YAML_FORBIDDEN =
+  // eslint-disable-next-line no-control-regex -- these control characters are what the regex removes
+  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u0084\u0086-\u009f\ufffe\uffff]/g;
+
+/** The YAML double-quoted form of `s`, without forbidden characters. The caller handles line breaks. */
+function yamlQuoted(s: string): string {
+  const clean = s.replace(YAML_FORBIDDEN, "");
+  return `"${clean.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+/**
+ * Quote a single-line front-matter value (#322). Line breaks collapse to a
+ * space, so no value can hold a `---` line that ends the front matter early
+ * and turns the rest into a Liquid-rendered body. `<` becomes `&lt;`: the
+ * journal's `post-meta.html` prints `page.location.place` and `page.weather`
+ * unescaped, and the place name comes from OpenStreetMap.
+ */
 function quoteYaml(s: string): string {
-  return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  return yamlQuoted(oneLine(s).replace(/</g, "&lt;"));
 }
 
 /** `quoteYaml` for text with line breaks: a raw newline would fold to a space, so escape it. */
 function quoteYamlMultiline(s: string): string {
-  return quoteYaml(s.replace(/\r\n?/g, "\n")).replace(/\n/g, "\\n");
+  const normalized = s.replace(/\r\n?/g, "\n").replace(/[\u0085\u2028\u2029]/g, " ");
+  return yamlQuoted(normalized.replace(/</g, "&lt;")).replace(/\n/g, "\\n");
 }
 
 /** Encode each path segment, leaving slashes intact. */
@@ -568,7 +630,7 @@ function renderMarkdownWithImage(a: RenderArgsWithImage): string {
   const bodyUrl = `${stripTrailingSlash(a.baseurl)}/${imagePath}`;
   const sitePath = `/${imagePath}`;
   const lines: string[] = ["---"];
-  lines.push(`title: ${quoteYaml(a.title)}`);
+  lines.push(`title: ${quoteYaml(escapeJournalText(a.title))}`);
   lines.push(`date: ${a.date}`);
   lines.push(`image: ${sitePath}`);
   // `header.og_image` feeds `og:image`. Not `header.image`: that renders a hero.
@@ -583,11 +645,11 @@ function renderMarkdownWithImage(a: RenderArgsWithImage): string {
   }
   lines.push("tags: [trailscribe]");
   lines.push("---");
-  lines.push(`![${a.title}](${bodyUrl})`);
+  lines.push(`![${escapeJournalText(oneLine(a.title))}](${bodyUrl})`);
   lines.push("");
-  lines.push(formatHaiku(a.haiku));
+  lines.push(formatHaiku(escapeJournalText(a.haiku)));
   lines.push("");
-  lines.push(a.body);
+  lines.push(escapeJournalText(a.body));
   return lines.join("\n");
 }
 
@@ -686,7 +748,7 @@ function renderTrackMarkdown(a: {
 }): string {
   const m = a.metrics;
   const lines: string[] = ["---"];
-  lines.push(`title: ${quoteYaml(a.title)}`);
+  lines.push(`title: ${quoteYaml(escapeJournalText(a.title))}`);
   lines.push(`date: ${new Date(m.closedAt).toISOString()}`);
   lines.push(`type: track`);
   lines.push(`track:`);
@@ -719,20 +781,19 @@ function renderTrackMarkdown(a: {
   if (a.weather !== undefined) lines.push(`weather: ${quoteYaml(a.weather)}`);
   lines.push(`tags: [trailscribe, track]`);
   lines.push("---");
-  lines.push(formatHaiku(a.haiku));
+  lines.push(formatHaiku(escapeJournalText(a.haiku)));
   lines.push("");
-  lines.push(a.body);
+  lines.push(escapeJournalText(a.body));
   if (a.posts.length > 0) {
     lines.push("", "## Posts from this outing", "");
     // URLs are not escaped: they come from renderUrl's slug and cannot contain `)`.
-    for (const p of a.posts) lines.push(`- [${escapeLinkText(p.title)}](${p.url})`);
+    // escapeJournalText also turns `[`, `]` and `\` into entities, so a title
+    // cannot break out of the link text.
+    for (const p of a.posts) {
+      lines.push(`- [${escapeJournalText(oneLine(p.title))}](${p.url})`);
+    }
   }
   return lines.join("\n");
-}
-
-/** Escape `\\`, `[` and `]` so a title cannot break out of Markdown link text. */
-function escapeLinkText(s: string): string {
-  return s.replace(/\\/g, "\\\\").replace(/[[\]]/g, "\\$&");
 }
 
 function pad2(n: number): string {

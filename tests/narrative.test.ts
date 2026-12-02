@@ -4,6 +4,7 @@ import {
   generateNarrative,
   generateTrackNarrative,
   NarrativeError,
+  type TrackNarrativeInput,
 } from "../src/core/narrative.js";
 import type { Env } from "../src/env.js";
 import { makeTestEnv } from "./helpers/env.js";
@@ -699,5 +700,97 @@ describe("generateNarrative — provider content filter (#270)", () => {
     await expect(generateNarrative({ note: "x", env })).rejects.toThrow(
       /blocked by the provider's filter/,
     );
+  });
+});
+
+describe("generateTrackNarrative — operator notes (#300)", () => {
+  const TODAY_TRACK_SYSTEM = [
+    "You write field-journal entries from a backcountry tracking session. Given metrics, start/end places, and weather, produce a polished post.",
+    "Always return valid JSON matching the schema. No prose outside the JSON.",
+    "Constraints:",
+    '- "title": ≤60 characters, evocative, anchored to place + activity. No clickbait, no emoji.',
+    '- "haiku": exactly three lines separated by newlines, in 5/7/5 syllables, ≤110 characters total. Plain English, observational.',
+    '- "body": ≤3000 characters. Describe the route, place, conditions, and pace. Use long stops as paragraph breaks. Do not invent companions, motivations, or destinations not present in the metrics or place names.',
+    '- If the input carries a "Data quality" note, obey it: it means the recorded fixes are sparse, so gaps in the data are not events in the field.',
+    "- Use US customary units exclusively in the body: miles, feet, °F, mph. Never kilometers, meters, °C, or km/h. The numbers in the input are already imperial — render them in the body using the same units shown.",
+  ].join("\n");
+  const TODAY_TRACK_USER =
+    "Tracking session metrics:\n- Distance: 6.21 mi\n- Duration: 33 minutes\n- Elevation gain: 328 ft\n- Activity: bike, route shape: out-and-back\n- Average speed: 9.9 mph, p95: 12.4 mph\nStart: Avalon, CA\nEnd: Topanga, CA\nWeather: Sunny, 64°F";
+  const WITH_NOTES_BODY_LINE =
+    '- "body": ≤3000 characters. Describe the route, place, conditions, and pace. Use long stops as paragraph breaks. The operator\'s notes and the titles of posts published during the session are sources: use what they say, near the time they were sent, in your own words, and add nothing they do not say. Do not list the notes verbatim. Do not invent companions, motivations, or destinations not present in the metrics, place names, notes, or post titles.';
+
+  const metrics = {
+    pingCount: 14,
+    startedAt: Date.parse("2026-05-02T15:51:30Z"),
+    closedAt: Date.parse("2026-05-02T16:24:30Z"),
+    durationSeconds: 1980,
+    distanceKm: 10,
+    pace: { avgKmh: 16, p50Kmh: 15, p95Kmh: 20 },
+    elevation: { gainM: 100, lossM: 80, minM: 0, maxM: 100 },
+    routeShape: "out-and-back",
+    activityHint: "bike",
+  } as TrackNarrativeInput["metrics"];
+
+  async function trackPrompts(extra: Partial<TrackNarrativeInput>) {
+    fetchSpy.mockResolvedValueOnce(jsonResponse({ title: "T", haiku: "a\nb\nc", body: "B" }));
+    await generateTrackNarrative({
+      metrics,
+      startPlace: "Avalon, CA",
+      endPlace: "Topanga, CA",
+      weatherSummary: "Sunny, 64°F",
+      env,
+      ...extra,
+    });
+    const init = fetchSpy.mock.calls[0][1] as RequestInit;
+    const body = JSON.parse(init.body as string) as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    return {
+      sys: body.messages.find((m) => m.role === "system")?.content ?? "",
+      user: body.messages.find((m) => m.role === "user")?.content ?? "",
+    };
+  }
+
+  test.each([
+    ["absent", {}],
+    ["empty arrays", { notes: [], postTitles: [] }],
+  ])(
+    "no notes/posts (%s): system and user prompts are byte-identical to today",
+    async (_l, extra) => {
+      const { sys, user } = await trackPrompts(extra);
+      expect(sys).toBe(TODAY_TRACK_SYSTEM);
+      expect(user).toBe(TODAY_TRACK_USER);
+    },
+  );
+
+  test("notes and post titles: appended blocks + WITH_NOTES system prompt", async () => {
+    const { sys, user } = await trackPrompts({
+      notes: [
+        { minutesIn: 12, text: "crossed the creek" },
+        { minutesIn: 47, text: "lunch at the saddle" },
+      ],
+      postTitles: ["Sabrina Sunset"],
+    });
+    expect(user).toBe(
+      TODAY_TRACK_USER +
+        "\nNotes the operator sent during the session:\n- 12 min: crossed the creek\n- 47 min: lunch at the saddle\nPosts published during the session:\n- Sabrina Sunset",
+    );
+    const expected = TODAY_TRACK_SYSTEM.split("\n");
+    expected[5] = WITH_NOTES_BODY_LINE;
+    expect(sys).toBe(expected.join("\n"));
+  });
+
+  test("only a post title still switches the system prompt; no notes heading", async () => {
+    const { sys, user } = await trackPrompts({ postTitles: ["Sabrina Sunset"] });
+    expect(user.endsWith("\nPosts published during the session:\n- Sabrina Sunset")).toBe(true);
+    expect(user).not.toContain("Notes the operator");
+    expect(sys).not.toBe(TODAY_TRACK_SYSTEM);
+  });
+
+  test("only notes: no posts heading", async () => {
+    const { sys, user } = await trackPrompts({ notes: [{ minutesIn: 3, text: "start" }] });
+    expect(user).toContain("\nNotes the operator sent during the session:\n- 3 min: start");
+    expect(user).not.toContain("Posts published");
+    expect(sys).not.toBe(TODAY_TRACK_SYSTEM);
   });
 });

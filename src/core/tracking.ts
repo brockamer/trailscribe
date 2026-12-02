@@ -14,7 +14,14 @@ import { log } from "../adapters/logging/worker-logs.js";
 import { reverseGeocode } from "../adapters/location/geocode.js";
 import { currentWeather } from "../adapters/location/weather.js";
 import { kmToMi, mToFt } from "./units.js";
-import { appendTrackPost, type TrackPostEntry } from "./track-notes.js";
+import {
+  appendTrackPost,
+  clearTrackNotes,
+  readTrackNotes,
+  selectSessionEntries,
+  type TrackOuting,
+  type TrackPostEntry,
+} from "./track-notes.js";
 
 const TRACK_RECORD_TTL_SECONDS = 60 * 60 * 24 * 365;
 const TRACK_START_TTL_SECONDS = 60 * 60 * 24;
@@ -488,6 +495,7 @@ export async function handleStopTrack(
     // would most likely fail the same way, and "failed" would be false: the
     // post is live. The bare rethrow leaves `publish_track` incomplete, so the
     // re-delivery sends the success SMS again.
+    const outing = await readOutingBestEffort(env, event.imei, startedAt, closedAt, idemKey);
     let journalUrl: string | null = null;
     try {
       const narrative = await withCheckpoint(env, idemKey, "track_narrative", () =>
@@ -499,6 +507,8 @@ export async function handleStopTrack(
           weatherSummary: typeof weather === "string" ? weather : undefined,
           env,
           watch,
+          notes: outing.notes,
+          postTitles: outing.posts.map((p) => p.title),
         }),
       );
 
@@ -524,6 +534,7 @@ export async function handleStopTrack(
           endPlace: typeof endPlace === "string" ? endPlace : undefined,
           weather: typeof weather === "string" ? weather : undefined,
           env,
+          posts: outing.posts,
         }),
       );
       journalUrl = post.url;
@@ -592,10 +603,58 @@ export async function handleStopTrack(
       env,
     );
     // Clear the start marker so the next Stop Track without a fresh mc 10
-    // falls back to the lookback heuristic rather than re-using this session.
+    // refuses with "no active session" rather than re-using this session.
     await clearSessionStart(env, event.imei);
+    // Best-effort: the success reply is already sent, so a failure here must
+    // never throw (a re-run would send a second reply). The 24h TTL and the
+    // next session's startedAt prune are the backstop.
+    try {
+      await clearTrackNotes(env, event.imei);
+    } catch (err) {
+      log({
+        event: "track_notes_clear_failed",
+        level: "warn",
+        imei: event.imei,
+        idemKey,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
     return { sessionId, journalUrl };
   });
+}
+
+/**
+ * The session's notes and post links (#300). A store failure yields an empty
+ * outing: the post publishes without them rather than not at all.
+ */
+async function readOutingBestEffort(
+  env: Env,
+  imei: string,
+  startedAt: number,
+  closedAt: number,
+  idemKey: string,
+): Promise<TrackOuting> {
+  try {
+    const outing = selectSessionEntries(await readTrackNotes(env, imei), startedAt, closedAt);
+    log({
+      event: "track_outing",
+      level: "info",
+      imei,
+      idemKey,
+      noteCount: outing.notes.length,
+      postCount: outing.posts.length,
+    });
+    return outing;
+  } catch (err) {
+    log({
+      event: "track_notes_read_failed",
+      level: "warn",
+      imei,
+      idemKey,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return { notes: [], posts: [] };
+  }
 }
 
 /**

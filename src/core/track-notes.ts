@@ -154,15 +154,33 @@ export function selectSessionEntries(
   startedAt: number,
   closedAt: number,
 ): TrackOuting {
-  const within = <T extends { sentAt: number }>(list: T[]): T[] =>
-    list
-      .filter((e) => e.sentAt >= startedAt && e.sentAt <= closedAt)
+  // readTrackNotes checks only that the arrays exist, so each stored entry is
+  // untrusted: skip non-objects, and entries whose text, title or url is unusable.
+  // No `undefined` may reach a prompt, and a url must be a plain https link.
+  const within = <T extends { sentAt: number }>(list: unknown[], valid: (e: T) => boolean): T[] =>
+    (list as T[])
+      .filter(
+        (e) =>
+          typeof e === "object" &&
+          e !== null &&
+          typeof e.sentAt === "number" &&
+          e.sentAt >= startedAt &&
+          e.sentAt <= closedAt &&
+          valid(e),
+      )
       .sort((a, b) => a.sentAt - b.sentAt);
   return {
-    notes: within(record.notes)
+    notes: within<TrackNoteEntry>(record.notes, (e) => typeof e.text === "string")
       .slice(0, TRACK_NOTES_MAX)
       .map((e) => ({ minutesIn: Math.round((e.sentAt - startedAt) / 60_000), text: e.text })),
-    posts: within(record.posts)
+    posts: within<TrackPostEntry>(
+      record.posts,
+      (e) =>
+        typeof e.title === "string" &&
+        e.title.trim() !== "" &&
+        typeof e.url === "string" &&
+        /^https:\/\/[^\s()]+$/.test(e.url),
+    )
       .slice(0, TRACK_POSTS_MAX)
       .map((e) => ({ title: e.title, url: e.url })),
   };

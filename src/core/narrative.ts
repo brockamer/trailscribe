@@ -5,6 +5,7 @@ import { log } from "../adapters/logging/worker-logs.js";
 import type { LedgerUsage } from "./ledger.js";
 import type { ProviderWatch } from "./types.js";
 import type { SamplingAssessment, TrackMetrics } from "./track-metrics.js";
+import type { TrackPromptNote } from "./track-notes.js";
 import { kmhToMph, kmToMi, mToFt } from "./units.js";
 
 /**
@@ -327,6 +328,10 @@ export interface TrackNarrativeInput {
   env: Env;
   /** Credit watch for this request; absent outside a request (#272). */
   watch?: ProviderWatch;
+  /** In-window operator notes, oldest first; minutesIn is from the track_start startedAt (#300). */
+  notes?: readonly TrackPromptNote[];
+  /** Titles of !post/!postimg posts published in the window, oldest first (#300). */
+  postTitles?: readonly string[];
 }
 
 const TRACK_NARRATIVE_SCHEMA = {
@@ -350,22 +355,42 @@ const TrackContentSchema = z.object({
   body: z.string().min(1).max(3000),
 });
 
+const TRACK_BODY_LINE_TODAY =
+  '- "body": ≤3000 characters. Describe the route, place, conditions, and pace. Use long stops as paragraph breaks. Do not invent companions, motivations, or destinations not present in the metrics or place names.';
+
+const TRACK_BODY_LINE_WITH_NOTES =
+  '- "body": ≤3000 characters. Describe the route, place, conditions, and pace. Use long stops as paragraph breaks. The operator\'s notes and the titles of posts published during the session are sources: use what they say, near the time they were sent, in your own words, and add nothing they do not say. Do not list the notes verbatim. Do not invent companions, motivations, or destinations not present in the metrics, place names, notes, or post titles.';
+
+/** The track system prompt over its shared lines; only the "body" line varies. */
+function trackSystemPrompt(bodyLine: string): string {
+  return [
+    "You write field-journal entries from a backcountry tracking session. Given metrics, start/end places, and weather, produce a polished post.",
+    "Always return valid JSON matching the schema. No prose outside the JSON.",
+    "Constraints:",
+    '- "title": ≤60 characters, evocative, anchored to place + activity. No clickbait, no emoji.',
+    '- "haiku": exactly three lines separated by newlines, in 5/7/5 syllables, ≤110 characters total. Plain English, observational.',
+    bodyLine,
+    '- If the input carries a "Data quality" note, obey it: it means the recorded fixes are sparse, so gaps in the data are not events in the field.',
+    "- Use US customary units exclusively in the body: miles, feet, °F, mph. Never kilometers, meters, °C, or km/h. The numbers in the input are already imperial — render them in the body using the same units shown.",
+  ].join("\n");
+}
+
 /**
  * Third system-prompt variant alongside SYSTEM_PROMPT_POST_WITH_NOTE and
  * SYSTEM_PROMPT_POST_NO_NOTE. Used for closed Garmin tracking sessions.
  * Body cap is 3000 chars (vs 500 for !post). Explicitly forbids inventing
- * specifics not present in metrics or place names.
+ * specifics not present in metrics or place names. A fourth variant,
+ * SYSTEM_PROMPT_TRACK_WITH_NOTES, replaces only the "body" line when the
+ * session has operator notes or post titles (#300).
  */
-const SYSTEM_PROMPT_TRACK = [
-  "You write field-journal entries from a backcountry tracking session. Given metrics, start/end places, and weather, produce a polished post.",
-  "Always return valid JSON matching the schema. No prose outside the JSON.",
-  "Constraints:",
-  '- "title": ≤60 characters, evocative, anchored to place + activity. No clickbait, no emoji.',
-  '- "haiku": exactly three lines separated by newlines, in 5/7/5 syllables, ≤110 characters total. Plain English, observational.',
-  '- "body": ≤3000 characters. Describe the route, place, conditions, and pace. Use long stops as paragraph breaks. Do not invent companions, motivations, or destinations not present in the metrics or place names.',
-  '- If the input carries a "Data quality" note, obey it: it means the recorded fixes are sparse, so gaps in the data are not events in the field.',
-  "- Use US customary units exclusively in the body: miles, feet, °F, mph. Never kilometers, meters, °C, or km/h. The numbers in the input are already imperial — render them in the body using the same units shown.",
-].join("\n");
+const SYSTEM_PROMPT_TRACK = trackSystemPrompt(TRACK_BODY_LINE_TODAY);
+
+/** Track prompt used when the session has notes or post titles (#300). */
+const SYSTEM_PROMPT_TRACK_WITH_NOTES = trackSystemPrompt(TRACK_BODY_LINE_WITH_NOTES);
+
+function hasTrackNotes(input: TrackNarrativeInput): boolean {
+  return (input.notes?.length ?? 0) > 0 || (input.postTitles?.length ?? 0) > 0;
+}
 
 /**
  * Generate a structured journal-post narrative from a closed tracking session.
@@ -376,7 +401,7 @@ export async function generateTrackNarrative(input: TrackNarrativeInput): Promis
   const { data, usage } = await runNarrativeCall({
     env: input.env,
     model: input.env.LLM_MODEL || DEFAULT_MODEL,
-    systemPrompt: SYSTEM_PROMPT_TRACK,
+    systemPrompt: hasTrackNotes(input) ? SYSTEM_PROMPT_TRACK_WITH_NOTES : SYSTEM_PROMPT_TRACK,
     userPrompt: buildTrackPrompt(input),
     responseSchema: TRACK_NARRATIVE_SCHEMA,
     zodSchema: TrackContentSchema,
@@ -415,5 +440,13 @@ function buildTrackPrompt(input: TrackNarrativeInput): string {
   if (input.endPlace) lines.push(`End: ${input.endPlace}`);
   if (input.midpointPlace) lines.push(`Midpoint: ${input.midpointPlace}`);
   if (input.weatherSummary) lines.push(`Weather: ${input.weatherSummary}`);
+  if (input.notes && input.notes.length > 0) {
+    lines.push("Notes the operator sent during the session:");
+    for (const n of input.notes) lines.push(`- ${n.minutesIn} min: ${n.text}`);
+  }
+  if (input.postTitles && input.postTitles.length > 0) {
+    lines.push("Posts published during the session:");
+    for (const t of input.postTitles) lines.push(`- ${t}`);
+  }
   return lines.join("\n");
 }

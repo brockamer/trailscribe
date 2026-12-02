@@ -162,6 +162,55 @@ describe("track notes store (#300)", () => {
     expect(out.posts).toEqual([{ title: "Sabrina Sunset", url: "https://x.test/a" }]);
   });
 
+  test("selectSessionEntries drops entries whose text, title or url is not a string", () => {
+    const bad = {
+      notes: [
+        { id: "a", sentAt: S + 60_000 },
+        { id: "b", sentAt: S + 120_000, text: "ok" },
+      ],
+      posts: [
+        { id: "p1", sentAt: S + 60_000, url: "https://x.test/a" },
+        { id: "p2", sentAt: S + 60_000, title: "no url" },
+        { id: "p3", sentAt: S + 60_000, title: "ok", url: "https://x.test/c" },
+      ],
+    } as unknown as Parameters<typeof selectSessionEntries>[0];
+    const out = selectSessionEntries(bad, S, S + 3_600_000);
+    expect(out.notes).toEqual([{ minutesIn: 2, text: "ok" }]);
+    expect(out.posts).toEqual([{ title: "ok", url: "https://x.test/c" }]);
+  });
+
+  test("selectSessionEntries skips null and non-object entries without throwing", () => {
+    const bad = {
+      notes: [null, 5, "x", { id: "b", sentAt: S + 60_000, text: "ok" }],
+      posts: [null, "x", { id: "p", sentAt: S + 60_000, title: "ok", url: "https://x.test/c" }],
+    } as unknown as Parameters<typeof selectSessionEntries>[0];
+    const out = selectSessionEntries(bad, S, S + 3_600_000);
+    expect(out.notes).toEqual([{ minutesIn: 1, text: "ok" }]);
+    expect(out.posts).toHaveLength(1);
+  });
+
+  test("selectSessionEntries skips a post with a blank title", () => {
+    const rec = {
+      notes: [],
+      posts: [
+        { id: "p1", sentAt: S + 60_000, title: "   ", url: "https://x.test/a" },
+        { id: "p2", sentAt: S + 60_000, title: "", url: "https://x.test/b" },
+      ],
+    };
+    expect(selectSessionEntries(rec, S, S + 3_600_000).posts).toEqual([]);
+  });
+
+  test.each([
+    "http://x.test/a",
+    "javascript:alert(1)",
+    "https://x.test/a)b",
+    "https://x.test/a b",
+    "https://x.test/(a",
+  ])("selectSessionEntries skips a post with url %s", (url) => {
+    const rec = { notes: [], posts: [{ id: "p", sentAt: S + 60_000, title: "T", url }] };
+    expect(selectSessionEntries(rec, S, S + 3_600_000).posts).toEqual([]);
+  });
+
   test("clearTrackNotes deletes the key", async () => {
     await appendTrackNote(env, IMEI, S, n("k1", 1, "a"));
     await clearTrackNotes(env, IMEI);

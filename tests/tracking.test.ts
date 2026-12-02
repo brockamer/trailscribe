@@ -13,6 +13,7 @@ import {
   markSessionStopped,
   type TrackSessionRecord,
 } from "../src/core/tracking.js";
+import { putJSON } from "../src/adapters/storage/kv.js";
 import { handleNote } from "../src/core/commands/note.js";
 import { generateTrackNarrative } from "../src/core/narrative.js";
 import { chatCompletion } from "../src/adapters/ai/openrouter.js";
@@ -29,7 +30,7 @@ import * as weatherMod from "../src/adapters/location/weather.js";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { GarminEvent } from "../src/core/types.js";
-import type { TrackMetrics } from "../src/core/track-metrics.js";
+import { isStationary, type TrackMetrics } from "../src/core/track-metrics.js";
 
 vi.mock("../src/adapters/ai/openrouter.js");
 vi.mock("../src/adapters/outbound/garmin-ipc-inbound.js", () => ({
@@ -426,6 +427,7 @@ describe("publishTrackPost — published location (#223)", () => {
     metrics: TrackMetrics,
     precision: string,
     endPlace?: string,
+    posts?: { title: string; url: string }[],
   ): Promise<string> {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
@@ -445,12 +447,44 @@ describe("publishTrackPost — published location (#223)", () => {
       endLon: -118.760301,
       startPlace: endPlace,
       endPlace,
+      posts,
       env: makeTestEnv({ JOURNAL_LOCATION_PRECISION: precision }),
     });
     const body = JSON.parse((fetchMock.mock.calls[1][1]?.body ?? "{}") as string);
     fetchMock.mockRestore();
     return atob(body.content);
   }
+
+  const POSTS = [
+    { title: "Sabrina Sunset", url: "https://x.test/a" },
+    { title: "a\\b [c]", url: "https://x.test/b" },
+  ];
+
+  test("moving session ends with the link section; titles escape \\ [ ]", async () => {
+    const md = await publishedMarkdown(MOVING_METRICS, "3", "Avalon, CA", POSTS);
+    expect(
+      md.endsWith(
+        "B\n\n## Posts from this outing\n\n- [Sabrina Sunset](https://x.test/a)\n- [a\\\\b \\[c\\]](https://x.test/b)",
+      ),
+    ).toBe(true);
+  });
+
+  test("no posts -> no section; body is the last line", async () => {
+    expect((await publishedMarkdown(MOVING_METRICS, "3", "Avalon, CA", [])).endsWith("\nB")).toBe(
+      true,
+    );
+    expect(await publishedMarkdown(MOVING_METRICS, "3", "Avalon, CA")).not.toContain(
+      "Posts from this outing",
+    );
+  });
+
+  test("stationary session never gets the link section (D11), whatever the precision", async () => {
+    for (const p of ["6", "3", "omit"]) {
+      const md = await publishedMarkdown(STATIONARY_METRICS, p, "Avalon, CA", POSTS);
+      expect(md).not.toContain("Posts from this outing");
+      expect(md).not.toContain("https://x.test/a");
+    }
+  });
 
   test("stationary session omits coordinates even when precision is 6", async () => {
     const md = await publishedMarkdown(STATIONARY_METRICS, "6", "Avalon, CA");
@@ -1506,5 +1540,143 @@ describe("Q6-A: Stop stamps the session stopped (#300)", () => {
     await markSessionStopped(env, IMEI, { startedAt: S0 }, S0 + 1000);
     await recordSessionStart(env, IMEI, S0 + 5000);
     expect(await readOpenSessionStart(env, IMEI)).toBe(S0 + 5000);
+  });
+});
+
+describe("handleStopTrack — track notes (#300)", () => {
+  const S = Date.parse("2026-05-02T15:51:30Z");
+  const C = STOP_EVENT.timeStamp;
+  const KEY = `track_notes:${IMEI}`;
+  // The session starts 3 min before the first fixture ping, so metrics.startedAt
+  // (the first ping) differs from the track_start startedAt.
+  const SS = S - 3 * 60_000;
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.mocked(sendReply).mockReset();
+    vi.mocked(sendReply).mockResolvedValue({ count: 1 });
+  });
+
+  const errLines = () =>
+    vi
+      .mocked(console.error)
+      .mock.calls.map((c) => JSON.parse(String(c[0])) as { event: string; level: string });
+
+  test("Stop feeds only in-window entries to narrative and publish, then clears the store", async () => {
+    const env = makeTestEnv();
+    const { narrativeSpy, publishSpy } = await stubHappyPath(env);
+    await recordSessionStart(env, IMEI, SS);
+    await putJSON(env.TS_TRACKS, KEY, {
+      notes: [
+        { id: "late", sentAt: C + 60_000, text: "after stop" },
+        { id: "n2", sentAt: S + 20 * 60_000, text: "lunch at the saddle" },
+        { id: "stale", sentAt: SS - 60_000, text: "old session" },
+        { id: "n1", sentAt: S + 12 * 60_000, text: "crossed the creek" },
+      ],
+      posts: [
+        { id: "p1", sentAt: S + 5 * 60_000, title: "Sabrina Sunset", url: "https://x.test/a" },
+      ],
+    });
+    await handleStopTrack(STOP_EVENT, env, "idem-300-window");
+    expect(narrativeSpy.mock.calls[0][0].notes).toEqual([
+      { minutesIn: 15, text: "crossed the creek" },
+      { minutesIn: 23, text: "lunch at the saddle" },
+    ]);
+    expect(narrativeSpy.mock.calls[0][0].postTitles).toEqual(["Sabrina Sunset"]);
+    expect(publishSpy.mock.calls[0][0].posts).toEqual([
+      { title: "Sabrina Sunset", url: "https://x.test/a" },
+    ]);
+    expect(await env.TS_TRACKS.get(KEY)).toBeNull();
+  });
+
+  test("no store: narrative input carries empty notes and postTitles", async () => {
+    const env = makeTestEnv();
+    const { narrativeSpy, publishSpy } = await stubHappyPath(env);
+    await handleStopTrack(STOP_EVENT, env, "idem-300-empty");
+    expect(narrativeSpy.mock.calls[0][0].notes).toEqual([]);
+    expect(narrativeSpy.mock.calls[0][0].postTitles).toEqual([]);
+    expect(publishSpy.mock.calls[0][0].posts).toEqual([]);
+  });
+
+  test("store read failure -> empty outing, post still published", async () => {
+    const env = makeTestEnv();
+    const { narrativeSpy } = await stubHappyPath(env);
+    const realGet = env.TS_TRACKS.get;
+    vi.spyOn(env.TS_TRACKS, "get").mockImplementation(function (
+      this: KVNamespace,
+      ...args: unknown[]
+    ) {
+      if (args[0] === KEY) return Promise.reject(new Error("KV get failed"));
+      return (realGet as (...a: unknown[]) => unknown).call(env.TS_TRACKS, ...args);
+    } as never);
+    await handleStopTrack(STOP_EVENT, env, "idem-300-readfail");
+    expect(narrativeSpy.mock.calls[0][0].notes).toEqual([]);
+    expect(sentReplies()[0]).toMatch(/^Track posted: /);
+    expect(errLines().map((l) => l.event)).toContain("track_notes_read_failed");
+  });
+
+  test("clear failure after the success reply does not resend", async () => {
+    const env = makeTestEnv();
+    await stubHappyPath(env);
+    const realDelete = env.TS_TRACKS.delete;
+    vi.spyOn(env.TS_TRACKS, "delete").mockImplementation(function (this: KVNamespace, key: string) {
+      if (key === KEY) return Promise.reject(new Error("KV delete failed"));
+      return realDelete.call(env.TS_TRACKS, key);
+    });
+    await handleStopTrack(STOP_EVENT, env, "idem-300-clearfail");
+    await handleStopTrack(STOP_EVENT, env, "idem-300-clearfail");
+    expect(sentReplies()).toHaveLength(1);
+    expect(errLines().map((l) => l.event)).toContain("track_notes_clear_failed");
+  });
+
+  test("refused Stop (no pings) keeps the store", async () => {
+    const env = makeTestEnv();
+    await recordSessionStart(env, IMEI, S);
+    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue("<kml/>");
+    const rec = {
+      notes: [{ id: "n1", sentAt: S + 60_000, text: "kept" }],
+      posts: [],
+    };
+    await putJSON(env.TS_TRACKS, KEY, rec);
+    await handleStopTrack(STOP_EVENT, env, "idem-300-refused");
+    expect(JSON.parse((await env.TS_TRACKS.get(KEY)) as string)).toEqual(rec);
+  });
+
+  test("stationary session: titles still reach the narrative", async () => {
+    const env = makeTestEnv();
+    const { narrativeSpy, publishSpy } = await stubHappyPath(env);
+    const real = mapshareMod.parsePings(FIXTURE_KML_E2E);
+    const still = real.map((p) => ({ ...p, lat: real[0].lat, lon: real[0].lon }));
+    vi.spyOn(mapshareMod, "parsePings").mockReturnValue(still);
+    await putJSON(env.TS_TRACKS, KEY, {
+      notes: [],
+      posts: [
+        { id: "p1", sentAt: S + 5 * 60_000, title: "Sabrina Sunset", url: "https://x.test/a" },
+      ],
+    });
+    await handleStopTrack(STOP_EVENT, env, "idem-300-stationary");
+    expect(narrativeSpy.mock.calls[0][0].postTitles).toEqual(["Sabrina Sunset"]);
+    expect(isStationary(publishSpy.mock.calls[0][0].metrics)).toBe(true);
+  });
+
+  test("replay after a publish failure re-sends the same posts; store cleared only after success", async () => {
+    const env = makeTestEnv();
+    const { publishSpy } = await stubHappyPath(env);
+    await putJSON(env.TS_TRACKS, KEY, {
+      notes: [],
+      posts: [
+        { id: "p1", sentAt: S + 5 * 60_000, title: "Sabrina Sunset", url: "https://x.test/a" },
+      ],
+    });
+    publishSpy.mockRejectedValueOnce(new Error("GitHub 502"));
+    await expect(handleStopTrack(STOP_EVENT, env, "idem-300-replay")).rejects.toThrow(/502/);
+    expect(await env.TS_TRACKS.get(KEY)).not.toBeNull();
+    await handleStopTrack(STOP_EVENT, env, "idem-300-replay");
+    expect(publishSpy).toHaveBeenCalledTimes(2);
+    expect(publishSpy.mock.calls[1][0].posts).toEqual([
+      { title: "Sabrina Sunset", url: "https://x.test/a" },
+    ]);
+    expect(await env.TS_TRACKS.get(KEY)).toBeNull();
   });
 });

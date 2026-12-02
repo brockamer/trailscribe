@@ -5,6 +5,7 @@ import {
   type TrackMetrics,
 } from "../../core/track-metrics.js";
 import { formatHaiku, kmToMi, mToFt } from "../../core/units.js";
+import type { TrackPostLink } from "../../core/track-notes.js";
 
 const RETRY_DELAYS_MS = [1000, 4000, 16000] as const;
 const MAX_SLUG_COLLISION_ATTEMPTS = 10;
@@ -616,6 +617,8 @@ export interface PublishTrackPostArgs {
   delay?: (ms: number) => Promise<void>;
   /** Injectable for tests; defaults to `new Date(metrics.closedAt)`. */
   now?: () => Date;
+  /** Posts to link under "## Posts from this outing". Ignored for a stationary session (D11). */
+  posts?: readonly TrackPostLink[];
 }
 
 /**
@@ -660,6 +663,9 @@ export async function publishTrackPost(args: PublishTrackPostArgs): Promise<Publ
         // A stationary session's end fix is a dwelling or a campsite, and it
         // publishes unattended from the field. No setting re-enables it.
         precision: isStationary(metrics) ? "omit" : journalLocationPrecision(env),
+        // PRD §8 D11: a linked post page carries its own coordinates, so a
+        // stationary session never links any, whatever the precision setting.
+        posts: isStationary(metrics) ? [] : (args.posts ?? []),
       }),
   });
 }
@@ -676,6 +682,7 @@ function renderTrackMarkdown(a: {
   endPlace?: string;
   weather?: string;
   precision: LocationPrecision;
+  posts: readonly TrackPostLink[];
 }): string {
   const m = a.metrics;
   const lines: string[] = ["---"];
@@ -715,7 +722,17 @@ function renderTrackMarkdown(a: {
   lines.push(formatHaiku(a.haiku));
   lines.push("");
   lines.push(a.body);
+  if (a.posts.length > 0) {
+    lines.push("", "## Posts from this outing", "");
+    // URLs are not escaped: they come from renderUrl's slug and cannot contain `)`.
+    for (const p of a.posts) lines.push(`- [${escapeLinkText(p.title)}](${p.url})`);
+  }
   return lines.join("\n");
+}
+
+/** Escape `\\`, `[` and `]` so a title cannot break out of Markdown link text. */
+function escapeLinkText(s: string): string {
+  return s.replace(/\\/g, "\\\\").replace(/[[\]]/g, "\\$&");
 }
 
 function pad2(n: number): string {

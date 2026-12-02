@@ -72,8 +72,8 @@ Per event in the envelope:
    in-flight lease is live gets **503**, so Garmin retries it after the
    first delivery finishes or dies. The lease has a 120 s TTL, which
    bounds the retries far below the suspension threshold. Each 503 logs
-   `stop_track_lease_busy`; a long run of them in Workers Logs means a
-   lease that is not being released.
+   `stop_track_lease_busy`; a run of them for one `key` longer than about
+   180 s (TTL plus KV read caching) means a lease is not expiring.
 
 ### Retry / failure behavior (Garmin side)
 

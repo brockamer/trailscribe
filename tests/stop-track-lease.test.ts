@@ -7,6 +7,7 @@ import { makeExecCtx } from "./helpers/exec-ctx.js";
 import { idempotencyKey, readRecord } from "../src/core/idempotency.js";
 import {
   claimStopTrackLease,
+  readSessionStart,
   readStopTrackLease,
   recordSessionStart,
   STOP_TRACK_LEASE_TTL_SECONDS,
@@ -261,11 +262,46 @@ describe("Stop Track in-flight lease (#259)", () => {
   test("a lease marker under a non-Stop-Track event's own key is ignored", async () => {
     const env = makeTestEnv({ IMEI_ALLOWLIST: IMEI });
     const deliver = deliverer(env);
-    await claimStopTrackLease(env, await idempotencyKey(TEXT_EVENT));
-
-    expect((await deliver([TEXT_EVENT])).status).toBe(200);
+    const ts = STOP_EVENT.timeStamp;
+    const others: GarminEvent[] = [
+      TEXT_EVENT,
+      { imei: IMEI, messageCode: 0, timeStamp: ts },
+      { imei: IMEI, messageCode: 10, timeStamp: ts },
+      { imei: IMEI, messageCode: 11, timeStamp: ts },
+    ];
+    for (const ev of others) {
+      await claimStopTrackLease(env, await idempotencyKey(ev));
+      expect((await deliver([ev])).status).toBe(200);
+    }
     expect(logged("stop_track_lease_busy")).toHaveLength(0);
     expect(logged("intercept_skipped")).toHaveLength(1);
+  });
+
+  test("a 503'd envelope holding Start and Stop does not reopen the session on replay", async () => {
+    const env = makeTestEnv({ IMEI_ALLOWLIST: IMEI });
+    const { publishSpy } = await stubHappyPath(env);
+    const held = deferred<typeof POSTED>();
+    publishSpy.mockReturnValueOnce(held.promise);
+    const startEvent: GarminEvent = {
+      imei: IMEI,
+      messageCode: 10,
+      timeStamp: Date.parse("2026-05-02T15:51:30Z"),
+    };
+    const deliver = deliverer(env);
+
+    const first = deliver([startEvent, STOP_EVENT]);
+    await vi.waitFor(() => expect(publishSpy).toHaveBeenCalledTimes(1));
+    expect((await deliver([startEvent, STOP_EVENT])).status).toBe(503);
+    held.resolve(POSTED);
+    expect((await first).status).toBe(200);
+    expect(await readSessionStart(env, IMEI)).toBeNull();
+
+    // Garmin's retry of the 503'd envelope: both events are no-ops.
+    expect((await deliver([startEvent, STOP_EVENT])).status).toBe(200);
+    expect(await readSessionStart(env, IMEI)).toBeNull();
+    // One replay of the Start inside the 503'd delivery, then both events here.
+    expect(logged("idempotent_replay")).toHaveLength(3);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
   });
 
   test("an envelope with a leased Stop Track still processes its other events, then answers 503", async () => {

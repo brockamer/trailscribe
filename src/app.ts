@@ -480,6 +480,25 @@ async function handleEvent(
         ...(isTrack && logTrackPayloads(env) ? { payload: event } : {}),
       });
     }
+    // Complete every non-Stop-Track code here (runStopTrack completes mc 12).
+    // A 503 envelope (#259) is always re-delivered after the Stop Track has
+    // finished. Without this, a replayed Start Track in it would re-create the
+    // `track_start` record that the Stop just cleared, and reopen the session.
+    // Best-effort, like the diagnostics above: never fail the request path.
+    if (event.messageCode !== 12) {
+      try {
+        await markCompleted(env, key);
+      } catch (err) {
+        log({
+          event: "event_complete_mark_failed",
+          level: "warn",
+          imei: event.imei,
+          messageCode: event.messageCode,
+          key,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
     return;
   }
 

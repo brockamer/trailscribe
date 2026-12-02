@@ -258,9 +258,10 @@ export async function storeTrackRecord(env: Env, record: TrackSessionRecord): Pr
 
 /**
  * Lifetime of the Stop Track in-flight lease (#259). Garmin gives up on a
- * request after about 71 s. If that cancels the Worker, `waitUntil` keeps the
- * handler alive for at most 30 s more, so a lease of 120 s outlives any
- * request that can still be running. KV accepts no TTL under 60 s.
+ * request after about 71 s (inferred, not measured as a re-delivery). If that
+ * cancels the Worker, `waitUntil` keeps the handler alive for at most 30 s
+ * more, so a lease of 120 s outlives any request that can still be running.
+ * KV accepts no TTL under 60 s.
  */
 export const STOP_TRACK_LEASE_TTL_SECONDS = 120;
 
@@ -346,9 +347,10 @@ export async function handleStopTrack(
   // second journal post). These replays come from Garmin re-delivering a slow
   // request, or from its retries after the webhook's one non-200: a 503 to a
   // re-delivery that finds this event's lease live (#259, see
-  // claimStopTrackLease). The retry is the control. The lease TTL bounds the
-  // 503s to about 120 s, far from Garmin's 5-day suspension. Every other path
-  // answers 200. Mirrors the per-op pattern in commands/postimg.ts.
+  // claimStopTrackLease). The retry is the control. The lease TTL, plus KV
+  // read caching, bounds the 503s to about 3 minutes, far from Garmin's 5-day
+  // suspension. Every other path answers 200. Mirrors the per-op pattern in
+  // commands/postimg.ts.
   await withCheckpoint(env, idemKey, "publish_track", async () => {
     const closedAt = event.timeStamp;
     // The session window is bounded by a recorded mc 10 (Start Track) only.

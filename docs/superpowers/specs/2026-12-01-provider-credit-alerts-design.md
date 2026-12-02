@@ -254,10 +254,10 @@ The key and the response body are never logged.
 ## 7. Configuration and deploy
 
 - `wrangler.toml`: `[env.production.triggers] crons = ["0 */6 * * *"]`. No top-level `[triggers]`, so dev and
-  staging have no cron (Wrangler does not inherit `triggers` into a named environment).
+  staging have no cron. Do not add one: Wrangler would inherit a top-level `triggers` into each environment.
 - Merging to `main` deploys production (auto-deploy, #126), so the merge starts the cron.
-- After the deploy: Cloudflare shows the cron on the production Worker, and the first run logs one
-  `credit_check_ok` (or `credit_check_uncapped`).
+- After the deploy: Cloudflare shows the cron on the production Worker, and the first run logs
+  `credit_check_ok` or `credit_check_uncapped`, or `credit_alert_sent` if the key is already under $5.
 
 ## 8. Testing
 
@@ -273,7 +273,7 @@ The key and the response body are never logged.
 - A test that the Garmin webhook answer does not wait for an alert: the send is a never-resolving promise and
   the route still returns.
 - A test that a staging or development env sends nothing on either channel and logs `credit_alert_suppressed`.
-- Local check: `wrangler dev --test-scheduled` (development env, so alerts are suppressed), then
+- Local check: `wrangler dev --test-scheduled` (development env, so alerts are suppressed; needs `LLM_API_KEY` in `.dev.vars`), then
   `curl "http://localhost:8787/__scheduled?cron=0+*/6+*+*+*"`.
 - No test calls a live provider.
 

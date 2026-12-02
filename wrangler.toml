@@ -207,8 +207,8 @@ id = "5733216e963345178a070755ca908473"
 binding = "TS_TRACKS"
 id = "4b81a282e191454ca01dc7406bfd4f78"
 
-# Provider-credit check (#272, PRD §8 D14): production only. Wrangler does not
-# inherit `triggers` into a named environment, so dev and staging have no cron.
+# Provider-credit check (#272, PRD §8 D14): production only. Do not add a
+# top-level `[triggers]`: Wrangler would inherit it into staging (and dev).
 [env.production.triggers]
 crons = ["0 */6 * * *"]
 

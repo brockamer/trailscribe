@@ -61,6 +61,7 @@ export async function handleCamp(
   try {
     result = await withCheckpoint(env, idemKey, "camp", async () => {
       const completion = await chatCompletion({
+        watch: ctx.watch,
         req: {
           model: env.LLM_MODEL,
           messages: [

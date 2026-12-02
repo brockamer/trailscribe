@@ -3,6 +3,7 @@ import { journalLocationPrecision, type Env } from "../env.js";
 import { chatCompletion } from "../adapters/ai/openrouter.js";
 import { log } from "../adapters/logging/worker-logs.js";
 import type { LedgerUsage } from "./ledger.js";
+import type { ProviderWatch } from "./types.js";
 import type { SamplingAssessment, TrackMetrics } from "./track-metrics.js";
 import { kmhToMph, kmToMi, mToFt } from "./units.js";
 
@@ -52,6 +53,8 @@ export interface NarrativeInput {
    */
   clockKnown?: boolean;
   env: Env;
+  /** Credit watch for this request; absent outside a request (#272). */
+  watch?: ProviderWatch;
 }
 
 export interface NarrativeOutput {
@@ -150,6 +153,7 @@ interface RunNarrativeCallOpts<T> {
   zodSchema: z.ZodType<T>;
   maxTokens: number;
   diagKind: "post" | "track";
+  watch?: ProviderWatch;
 }
 
 /**
@@ -175,6 +179,7 @@ async function runNarrativeCall<T>(
       max_tokens: opts.maxTokens,
     },
     env: opts.env,
+    watch: opts.watch,
     label: `narrative_${opts.diagKind}`,
   });
 
@@ -252,6 +257,7 @@ export async function generateNarrative(input: NarrativeInput): Promise<Narrativ
     zodSchema: PostContentSchema,
     maxTokens: POST_MAX_TOKENS,
     diagKind: "post",
+    watch: input.watch,
   });
 
   return { title: data.title, haiku: data.haiku, body: data.body, usage };
@@ -319,6 +325,8 @@ export interface TrackNarrativeInput {
   midpointPlace?: string;
   weatherSummary?: string;
   env: Env;
+  /** Credit watch for this request; absent outside a request (#272). */
+  watch?: ProviderWatch;
 }
 
 const TRACK_NARRATIVE_SCHEMA = {
@@ -374,6 +382,7 @@ export async function generateTrackNarrative(input: TrackNarrativeInput): Promis
     zodSchema: TrackContentSchema,
     maxTokens: TRACK_MAX_TOKENS,
     diagKind: "track",
+    watch: input.watch,
   });
 
   return { title: data.title, haiku: data.haiku, body: data.body, usage };

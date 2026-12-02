@@ -1,4 +1,4 @@
-import type { ParsedCommand, OrchestrateResult, DeferredResult } from "./types.js";
+import type { ParsedCommand, OrchestrateResult, DeferredResult, ProviderWatch } from "./types.js";
 import type { Env } from "../env.js";
 import { monthlyTotals, recordTransaction, type LedgerSnapshot } from "./ledger.js";
 import { handlePost } from "./commands/post.js";
@@ -34,6 +34,11 @@ export interface OrchestratorContext {
    * request URL. `!postimg` builds its callback URL from it (#268).
    */
   origin?: string;
+  /**
+   * Provider-credit watch for this request (#272). Absent when the request has
+   * no execution context; commands pass it to the provider calls.
+   */
+  watch?: ProviderWatch;
 }
 
 /** True when a command deferred its reply to a provider callback (#268). */

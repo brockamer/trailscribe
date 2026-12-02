@@ -156,3 +156,56 @@ describe("isTerminalStatus (#268)", () => {
       expect(isTerminalStatus(s)).toBe(false);
   });
 });
+
+describe("provider watch (#272)", () => {
+  const mkWatch = () => ({ creditError: vi.fn(), success: vi.fn() });
+  const create = (watch: ReturnType<typeof mkWatch>) =>
+    createPrediction({ prompt: "a lake", webhookUrl: WEBHOOK, env, fetchImpl, watch });
+
+  test("a 402 goes to watch.creditError and the same ImageGenError is rethrown", async () => {
+    const watch = mkWatch();
+    fetchImpl.mockResolvedValueOnce(
+      new Response('{"detail":"Insufficient credit"}', { status: 402 }),
+    );
+    const err = await create(watch).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ImageGenError);
+    expect((err as ImageGenError).status).toBe(402);
+    expect((err as ImageGenError).providerResponse).toContain("Insufficient credit");
+    expect(watch.creditError).toHaveBeenCalledTimes(1);
+    expect(watch.creditError).toHaveBeenCalledWith("replicate", err);
+    expect(watch.success).not.toHaveBeenCalled();
+  });
+
+  test("a 429 credit warning is reported", async () => {
+    const watch = mkWatch();
+    fetchImpl.mockResolvedValueOnce(new Response("rate limited, low credit", { status: 429 }));
+    const err = await create(watch).catch((e: unknown) => e);
+    expect((err as ImageGenError).status).toBe(429);
+    expect(watch.creditError).toHaveBeenCalledWith("replicate", err);
+  });
+
+  test("watch.success is called once after a created prediction", async () => {
+    const watch = mkWatch();
+    fetchImpl.mockResolvedValueOnce(predictionResponse({ id: "p1", status: "starting" }, 201));
+    const r = await create(watch);
+    expect(r).toEqual({ id: "p1", status: "starting" });
+    expect(watch.success).toHaveBeenCalledTimes(1);
+    expect(watch.success).toHaveBeenCalledWith("replicate");
+    expect(watch.creditError).not.toHaveBeenCalled();
+  });
+
+  test("a throwing watch changes neither result nor error", async () => {
+    const boom = () => {
+      throw new Error("watch broke");
+    };
+    const watch = { creditError: vi.fn(boom), success: vi.fn(boom) };
+    fetchImpl.mockResolvedValueOnce(predictionResponse({ id: "p1", status: "starting" }, 201));
+    expect(await create(watch)).toEqual({ id: "p1", status: "starting" });
+
+    fetchImpl.mockResolvedValueOnce(new Response("no credit", { status: 402 }));
+    const err = await create(watch).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ImageGenError);
+    expect((err as ImageGenError).status).toBe(402);
+    expect(watch.creditError).toHaveBeenCalledTimes(1);
+  });
+});

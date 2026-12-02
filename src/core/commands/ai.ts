@@ -63,6 +63,7 @@ export async function handleAi(cmd: AiCommand, ctx: OrchestratorContext): Promis
   try {
     result = await withCheckpoint(env, idemKey, "ai", async () => {
       const completion = await chatCompletion({
+        watch: ctx.watch,
         req: {
           model: env.LLM_MODEL,
           messages: [

@@ -7,6 +7,7 @@ import multiImeiFixture from "./fixtures/garmin/free-text-internet-multi-imei.js
 import mediaFixture from "./fixtures/garmin/v4-media-audio.json";
 import { sendReply } from "../src/adapters/outbound/garmin-ipc-inbound.js";
 import { handleStopTrack } from "../src/core/tracking.js";
+import { makeExecCtx } from "./helpers/exec-ctx.js";
 
 vi.mock("../src/adapters/outbound/garmin-ipc-inbound.js", () => ({
   sendReply: vi.fn().mockResolvedValue({ count: 1 }),
@@ -391,6 +392,47 @@ describe("Worker /garmin/ipc — Stop Track routing", () => {
     expect(handleStopTrack).toHaveBeenCalledTimes(1);
     const args = vi.mocked(handleStopTrack).mock.calls[0];
     expect(args[0].messageCode).toBe(12);
+  });
+
+  test("mc=12 with an execution context passes a watch to handleStopTrack", async () => {
+    const stopEvent = {
+      Version: "4.0",
+      Events: [
+        {
+          imei: "123456789012345",
+          messageCode: 12,
+          timeStamp: Date.parse("2026-05-02T16:24:30Z"),
+          point: { latitude: 0, longitude: 0, altitude: 0, gpsFix: 0, course: 0, speed: 0 },
+          status: { autonomous: 0, lowBattery: 0, intervalChange: 0, resetDetected: 0 },
+        },
+      ],
+    };
+    const exec = makeExecCtx();
+    const withCtx = await app.request(
+      "/garmin/ipc",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-outbound-auth-token": env.GARMIN_INBOUND_TOKEN,
+        },
+        body: JSON.stringify(stopEvent),
+      },
+      env,
+      exec.ctx,
+    );
+    expect(withCtx.status).toBe(200);
+    const watch = vi.mocked(handleStopTrack).mock.calls[0][3];
+    expect(typeof watch?.creditError).toBe("function");
+    expect(typeof watch?.success).toBe("function");
+
+    vi.mocked(handleStopTrack).mockClear();
+    const noCtx = await postIpc(
+      { ...stopEvent, Events: [{ ...stopEvent.Events[0], timeStamp: 1 }] },
+      { bearer: env.GARMIN_INBOUND_TOKEN },
+    );
+    expect(noCtx.status).toBe(200);
+    expect(vi.mocked(handleStopTrack).mock.calls[0][3]).toBeUndefined();
   });
 
   test("messageCode 10 (Start Track) does NOT invoke handleStopTrack", async () => {

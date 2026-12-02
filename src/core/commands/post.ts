@@ -97,6 +97,7 @@ export async function handlePost(cmd: PostCommand, ctx: HandlePostContext): Prom
   try {
     narrative = await withCheckpoint(env, idemKey, "narrative", () =>
       generateNarrative({
+        watch: ctx.watch,
         note: cmd.note,
         lat,
         lon,

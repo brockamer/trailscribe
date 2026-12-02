@@ -1,6 +1,6 @@
 import type { Env } from "../env.js";
 import { getJSON, putJSON } from "../adapters/storage/kv.js";
-import type { GarminEvent } from "./types.js";
+import type { GarminEvent, ProviderWatch } from "./types.js";
 import type { SamplingAssessment, TrackMetrics } from "./track-metrics.js";
 import { withCheckpoint, sha256Hex } from "./idempotency.js";
 import { fetchMapShareKml, parsePings } from "../adapters/location/mapshare.js";
@@ -197,6 +197,7 @@ export async function handleStopTrack(
   event: GarminEvent,
   env: Env,
   idemKey: string,
+  watch?: ProviderWatch,
 ): Promise<void> {
   // Outer `publish_track` checkpoint owns the all-or-nothing publish lifecycle
   // (publish + store + reply) per spec §6.1. It completes only after the
@@ -421,6 +422,7 @@ export async function handleStopTrack(
           endPlace: typeof endPlace === "string" ? endPlace : undefined,
           weatherSummary: typeof weather === "string" ? weather : undefined,
           env,
+          watch,
         }),
       );
 

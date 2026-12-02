@@ -207,16 +207,18 @@ Long-form roadmap rationale in [`docs/PRD.md`](docs/PRD.md) §9.
                        4. dispatch to orchestrator
                           └─▶ geocode · weather · LLM
                               └─▶ GitHub Pages · Todoist · Resend
-                       5. return 200 OK  (always — see below)
+                       5. return 200 OK  (one exception — see below)
                                    │
    ◄─ ≤ 2 SMS ─ Garmin IPC Inbound  ◄─ reply (≤ 160 chars × 2)
 ```
 
-The always-200 rule is non-negotiable. Garmin retries non-200 responses at
+The 200 rule is non-negotiable for errors. Garmin retries non-200 responses at
 2 / 4 / 8 / 16 / 32 / 64 / 128 seconds, then pauses 12h × 5 days before
 suspending the integration. App-level errors surface through the IPC Inbound
 reply (`"Error: Todoist auth failed"`) — never as an HTTP error back to
-Garmin. Idempotency is enforced by hashing
+Garmin. The one exception is a 503 to a re-delivered Stop Track while the
+first delivery may still be running (#259): there the retry is wanted, and a
+120 s lease bounds it. Idempotency is enforced by hashing
 `imei + timeStamp + messageCode + content_hash` and short-circuiting
 replays at both the orchestrator and per-command storage layers.
 

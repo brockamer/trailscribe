@@ -208,7 +208,8 @@ Every `src/tools/*.ts`, `src/runtime/*.ts`, `src/http/*.ts`. CI workflow. Pipedr
 - `Content-Type: application/json`
 - Body = `{ "Version": "2.0", "Events": [ <event>, ... ] }` — array may have >1 event
 - We parse each event in the array independently; a failure on one event does not fail the others
-- Response: **200 OK** always (with body `"ok"`). Anything else triggers Garmin's retry cycle (2/4/8/16/32/64/128s, then 12h pauses × 5 days → suspension). We do NOT want Garmin to retry for application-level errors; internal errors are swallowed, logged, and reported to the device via IPC Inbound reply.
+- Response: **200 OK** (with body `"ok"`), with one exception below. Anything else triggers Garmin's retry cycle (2/4/8/16/32/64/128s, then 12h pauses × 5 days → suspension). We do NOT want Garmin to retry for application-level errors; internal errors are swallowed, logged, and reported to the device via IPC Inbound reply.
+- **The one exception: 503 for a Stop Track whose lease is live** ([#259](https://github.com/brockamer/trailscribe/issues/259)). The handler for a Stop Track (mc 12) runs under a lease marker, `track_lease:<key>` in `TS_IDEMPOTENCY` with a 120 s TTL, written before the handler and deleted when it ends. A delivery of the same event that finds the marker live gets **503** and logs `stop_track_lease_busy` (warn, with `key` and `leaseAgeMs`); the rest of the envelope is still processed. A 200 there could lose the post: Garmin re-delivers only after it gives up on the first request, Cloudflare may cancel that request when the client disconnects, and a cancelled request never deletes its marker. With 503, Garmin's retry is the control, as on `/replicate/callback`. The TTL bounds the 503s to about 3 minutes (120 s, plus up to 60 s of KV's default read caching), far from the 5-day suspension; the first retry after it finds the record completed (no-op) or resumes from the checkpoints (§5). 120 s covers Garmin's give-up (about 71 s, inferred and not measured as a re-delivery) plus the 30 s `waitUntil` grace, under which the handler also runs. If Garmin holds a connection longer than the TTL, the lease expires mid-run and a re-delivery can overlap it, as before #259. Every event that is neither free text (mc 3) nor a Stop Track is marked completed after dispatch, with a single KV write, so a re-delivered 503 envelope replays them as no-ops (a replayed Start Track cannot reopen a session the Stop closed). Every other path, every other message code included, answers 200. The lease is best-effort: KV is eventually consistent and has no compare-and-set, so two requests can still both miss each other's marker. It narrows the overlap window and does not close it; a Durable Object per IMEI (#153) is the durable fix. A stale read after the delete costs one more retry, bounded by the TTL.
 
 **Auth (inbound):**
 Garmin's IPC Outbound supports two auth modes per their docs:
@@ -271,7 +272,7 @@ Mutes live in `TS_CACHE` (§3): a low alert re-arms when the balance is back at 
 
 ### Retry / failure handling
 
-- **Inbound-from-Garmin:** we never NACK for app errors (would cascade retries). We 200 OK and surface errors to the user via IPC Inbound reply (e.g., `"Error: Todoist auth failed"`).
+- **Inbound-from-Garmin:** we never NACK for app errors (would cascade retries). We 200 OK and surface errors to the user via IPC Inbound reply (e.g., `"Error: Todoist auth failed"`). The only non-200 is the Stop Track lease 503 (§4 Response, #259), which asks for a retry while the same event may still be running; it is not an error report. The 503s use Garmin's retry steps (2–128 s, about 254 s in total). A stale lease from a cancelled request costs about four of them; if two more runs are also slow or cancelled, the steps run out and the next attempt comes after Garmin's 12 h pause. The post is then late, not lost.
 - **Outbound-to-Garmin (IPC Inbound):** 3 retries with backoff 1s/4s/16s. After failure, log `reply_delivery: failed` to the ledger and return 200 OK upstream (no email-fallback in α — per D9). Side effects already persisted; only the reply confirmation is lost.
 
 ### Garmin Professional tier requirement
@@ -325,6 +326,7 @@ If the same webhook replays after partial completion:
 - Read `idem:<key>`. If `status="completed"` → 200 OK, noop, send no new reply.
 - If `status="processing"` or `"failed"` → consult completed sub-ops. Skip already-done ops, retry remainder.
 - Example: `!post` completed `narrative_generated` + `blog_published` but failed on `reply_sent`. On replay, skip narrative + blog, only retry reply. Prevents duplicate blog posts / duplicate LLM calls.
+- A Stop Track (mc 12) re-delivery that finds the event's lease live (`track_lease:<key>`, 120 s TTL) is answered 503 so Garmin retries it (§4 Response, #259). After the TTL, a retry resumes from the checkpoints above.
 - A deferred command (§8 D12) ends the Garmin request without a reply and without completing the record. While its `job:<key>` record exists, a replay of the same event is skipped (`concurrent_replay_skipped`), so a second paid provider job is never started. The callback sends the reply, completes the record and deletes the job record.
 
 ### Guarantees

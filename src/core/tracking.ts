@@ -257,6 +257,74 @@ export async function storeTrackRecord(env: Env, record: TrackSessionRecord): Pr
 }
 
 /**
+ * Lifetime of the Stop Track in-flight lease (#259). Garmin gives up on a
+ * request after about 71 s (inferred, not measured as a re-delivery). If that
+ * cancels the Worker, `waitUntil` keeps the handler alive for at most 30 s
+ * more, so a lease of 120 s outlives any request that can still be running.
+ * KV accepts no TTL under 60 s.
+ */
+export const STOP_TRACK_LEASE_TTL_SECONDS = 120;
+
+/** KV key (in `TS_IDEMPOTENCY`) of the Stop Track lease for one event. */
+export function stopTrackLeaseKey(idemKey: string): string {
+  return `track_lease:${idemKey}`;
+}
+
+/** The lease marker: when the request that holds it started the handler. */
+export interface StopTrackLease {
+  startedAt: number;
+}
+
+/**
+ * Write the Stop Track lease before the handler runs (#259). The webhook
+ * answers 503 to a re-delivery of the same event while the lease is live, so
+ * Garmin retries it after the first request has finished or died.
+ *
+ * Best-effort, not a lock: KV is eventually consistent and has no
+ * compare-and-set, so two requests can both miss the other's marker. The lease
+ * narrows the overlap window; it does not close it. A Durable Object per IMEI
+ * (#153) is the durable fix.
+ */
+export async function claimStopTrackLease(
+  env: Env,
+  idemKey: string,
+  now: number = Date.now(),
+): Promise<void> {
+  const lease: StopTrackLease = { startedAt: now };
+  await putJSON(env.TS_IDEMPOTENCY, stopTrackLeaseKey(idemKey), lease, {
+    expirationTtl: STOP_TRACK_LEASE_TTL_SECONDS,
+  });
+}
+
+/** The live Stop Track lease for this event, or undefined when there is none. */
+export async function readStopTrackLease(
+  env: Env,
+  idemKey: string,
+): Promise<StopTrackLease | undefined> {
+  return (
+    (await getJSON<StopTrackLease>(env.TS_IDEMPOTENCY, stopTrackLeaseKey(idemKey))) ?? undefined
+  );
+}
+
+/**
+ * Delete the Stop Track lease when the handler ends, whether it succeeded or
+ * failed. Best-effort: if the delete fails, or a retry reads a stale copy, the
+ * retry gets one more 503, and the TTL bounds that.
+ */
+export async function releaseStopTrackLease(env: Env, idemKey: string): Promise<void> {
+  try {
+    await env.TS_IDEMPOTENCY.delete(stopTrackLeaseKey(idemKey));
+  } catch (err) {
+    log({
+      event: "stop_track_lease_release_failed",
+      level: "warn",
+      key: idemKey,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+/**
  * Stop Track (mc 12) entry point. Fetches the operator's MapShare KML for the
  * session window, derives metrics, generates an LLM narrative, commits a
  * journal post, persists a record, and replies to the device.
@@ -276,9 +344,13 @@ export async function handleStopTrack(
   // that a re-delivery of the same event skips once done: `track_kml` (#219,
   // no second MapShare read), `track_narrative` (#172, no second LLM call),
   // `track_ledger` (no second spend entry) and `track_publish` (#219, no
-  // second journal post). The webhook always answers 200, so these replays
-  // come from Garmin re-delivering a slow request, not its retry escalator.
-  // Mirrors the per-op pattern in commands/postimg.ts.
+  // second journal post). These replays come from Garmin re-delivering a slow
+  // request, or from its retries after the webhook's one non-200: a 503 to a
+  // re-delivery that finds this event's lease live (#259, see
+  // claimStopTrackLease). The retry is the control. The lease TTL, plus KV
+  // read caching, bounds the 503s to about 3 minutes, far from Garmin's 5-day
+  // suspension. Every other path answers 200. Mirrors the per-op pattern in
+  // commands/postimg.ts.
   await withCheckpoint(env, idemKey, "publish_track", async () => {
     const closedAt = event.timeStamp;
     // The session window is bounded by a recorded mc 10 (Start Track) only.

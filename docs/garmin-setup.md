@@ -65,10 +65,15 @@ Per event in the envelope:
 5. Short-circuit if the key is already present in `TS_IDEMPOTENCY`.
 6. Write `{ status: "received", receivedAt }` with 48h TTL.
 7. Dispatch to orchestrator (Phase 1) — currently a stub in Phase 0.
-8. **Always return 200 OK** — any non-200 triggers Garmin's retry cascade
+8. **Return 200 OK** — any non-200 triggers Garmin's retry cascade
    (2/4/8/16/32/64/128s for up to 12h; 12h pauses × 5d then service
    suspension). App-level errors are surfaced via IPC Inbound reply, not
-   via webhook status.
+   via webhook status. One exception (#259): a Stop Track (mc 12) whose
+   in-flight lease is live gets **503**, so Garmin retries it after the
+   first delivery finishes or dies. The lease has a 120 s TTL, which
+   bounds the retries far below the suspension threshold. Each 503 logs
+   `stop_track_lease_busy`; a run of them for one `key` longer than about
+   180 s (TTL plus KV read caching) means a lease is not expiring.
 
 ### Retry / failure behavior (Garmin side)
 

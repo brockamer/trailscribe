@@ -460,11 +460,11 @@ describe("publishTrackPost — published location (#223)", () => {
     { title: "a\\b [c]", url: "https://x.test/b" },
   ];
 
-  test("moving session ends with the link section; titles escape \\ [ ]", async () => {
+  test("moving session ends with the link section; titles escape \\ [ ] as entities (#322)", async () => {
     const md = await publishedMarkdown(MOVING_METRICS, "3", "Avalon, CA", POSTS);
     expect(
       md.endsWith(
-        "B\n\n## Posts from this outing\n\n- [Sabrina Sunset](https://x.test/a)\n- [a\\\\b \\[c\\]](https://x.test/b)",
+        "B\n\n## Posts from this outing\n\n- [Sabrina Sunset](https://x.test/a)\n- [a&#92;b &#91;c&#93;](https://x.test/b)",
       ),
     ).toBe(true);
   });

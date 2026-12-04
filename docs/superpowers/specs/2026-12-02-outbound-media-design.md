@@ -1,6 +1,6 @@
 # Outbound media — design (#285)
 
-**Status:** draft, 2026-12-02. Foreman rulings recorded: B (device image for `!postimg`) proceeds on the Cloudflare Images free path, gated on one device test; D (spoken replies) is deferred. Operator, 2026-12-04: A1 (replies up to 1600 characters as one message) and C1 (a route map in the journal track post). Still open: the Cloudflare plan (Free or Paid) and round 2 (image cost, device tests P1 and P2). Nothing here is approved for implementation yet.
+**Status:** draft, 2026-12-02. Foreman rulings recorded: B (device image for `!postimg`) proceeds on the Cloudflare Images free path, gated on one device test; D (spoken replies) is deferred. Operator, 2026-12-04: A1 (replies up to 1600 characters as one message) and C1 (a route map in the journal track post). The account is on the Workers Free plan (F1). Still open: round 2 (image cost, device tests P1 and P2). Nothing here is approved for implementation yet.
 
 ## Intent
 
@@ -44,7 +44,7 @@ The #284 satellite probes proved that TrailScribe can put more on the inReach th
 
 **Replicate output:** `!postimg` requests `flux-2-max` at `resolution: "2 MP"` and receives WebP. The three most recent journal images are 1424×1424 WebP, YUV 4:2:0, 169–482 KB.
 
-**Workers plan (unknown, F1):** the Free plan allows 10 ms CPU per request, which rules out any AVIF or Opus encoder that runs inside the Worker (for example `@jsquash/avif`). The Paid plan ($5/month) allows 30 s by default.
+**Workers plan (Free; F1, operator 2026-12-04):** the Free plan allows 10 ms CPU per request, which rules out any AVIF or Opus encoder that runs inside the Worker (for example `@jsquash/avif`). The Paid plan ($5/month) allows 30 s by default.
 
 ## Measurement: AVIF through the Cloudflare Images binding (2026-12-02)
 
@@ -136,7 +136,7 @@ Revisit when there is a real eyes-free use (for example while riding) or when #1
 
 ## Facts the operator holds
 
-- **F1.** Is the Cloudflare account on the Workers Free or Paid plan? Nothing in this design needs Paid; D and any in-Worker encoder would.
+- **F1.** Is the Cloudflare account on the Workers Free or Paid plan? Nothing in this design needs Paid; D and any in-Worker encoder would. **Answer (2026-12-04): Free.** The operator's billing email holds one Cloudflare invoice, the 2026-04-23 domain registration, and no Workers Paid or other recurring charge. The Cloudflare API could not confirm it: the deploy token has no billing permission (error 10000). **Constraint for the build:** the #272 credit check already uses about 7 ms of the 10 ms CPU limit. Every slice that adds Worker CPU (link handling for 1600-character replies, the map request and image handling, the B transform call) measures its CPU on staging from the stored Workers Logs, and is flagged to the operator before merge if a request would pass about 8 ms.
 - **F2.** Does the Garmin Professional Unlimited plan make media messages to the device $0, or only text?
 
 ## Device tests (operator, $0 if F2 says so)

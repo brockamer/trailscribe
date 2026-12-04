@@ -1,6 +1,6 @@
 # Outbound media — design (#285)
 
-**Status:** draft, 2026-12-02. Foreman rulings recorded: B (device image for `!postimg`) proceeds on the Cloudflare Images free path, gated on one device test; D (spoken replies) is deferred. A (reply length) and C (maps) are open questions for the operator. Nothing here is approved for implementation yet.
+**Status:** draft, 2026-12-02. Foreman rulings recorded: B (device image for `!postimg`) proceeds on the Cloudflare Images free path, gated on one device test; D (spoken replies) is deferred. Operator, 2026-12-04: A1 (replies up to 1600 characters as one message) and C1 (a route map in the journal track post). Still open: the Cloudflare plan (Free or Paid) and round 2 (image cost, device tests P1 and P2). Nothing here is approved for implementation yet.
 
 ## Intent
 
@@ -66,7 +66,9 @@ A throwaway Worker (`trailscribe-avif-spike`, deleted after the run) on the same
 - **Cost:** the binding counts as an Images transformation. The Free plan includes 5,000 unique transformations a month; past that, new transformations return error 9422 and nothing is charged ([pricing](https://developers.cloudflare.com/images/pricing/)). One `!postimg` uses one.
 - All outputs are 4–30 times under the 1 MB cap at quality 75.
 
-## A — Longer replies (open: operator)
+## A — Longer replies (operator: A1)
+
+**Decided 2026-12-04 (operator, through the foreman): A1.** The long-answer commands reply in one message of up to 1600 characters, with no paging. Device test P1 (non-ASCII text) is still a precondition for the build.
 
 Options sent to the operator through the foreman:
 
@@ -105,7 +107,9 @@ The taste question is the operator's: how much text they want to read on the Min
 
 **Gates before a child issue is filed:** device test P2 passes; F2 is answered; the operator approves the PRD amendment.
 
-## C — Maps (open: operator)
+## C — Maps (operator: C1)
+
+**Decided 2026-12-04 (operator, through the foreman): C1.** A route map in the journal track post, from a new map service on its free tier with a sign-up API key. No `!where` device map. The map trims the start and end of each track, and a stationary session gets no map. This changes PRD §8 D11: the child issue's design writes the D11 amendment, with the provider pick and the trim distance. The `omit` precision case below was not part of the question; that design proposes it.
 
 Options sent to the operator through the foreman:
 

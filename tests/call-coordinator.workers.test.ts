@@ -183,12 +183,37 @@ it("atomically binds only one of two racing callback SIDs", async () => {
 it("keeps reconciliation alive after playback finishes", async () => {
   const s = stub();
   await seed(s, { ...record(), twimlClaimed: true });
-  expect((await event(s, { kind: "finished" })).status).toBe(200);
+  expect((await event(s, { kind: "finished", CallStatus: "in-progress" })).status).toBe(200);
   const r = await read(s);
   expect(r?.sequenceFinished).toBe(true);
   expect(r?.stage).not.toBe("terminal");
   expect(r?.step).toBe("monitor");
 });
+it.each(["completed", "ringing"])(
+  "does not count playback finished when the call was already %s (hang-up mid-message)",
+  async (status) => {
+    const s = stub();
+    await seed(s, { ...record(), twimlClaimed: true });
+    const lines: string[] = [];
+    const orig = console.log;
+    console.log = (m: unknown) => void lines.push(String(m));
+    try {
+      expect((await event(s, { kind: "finished", CallStatus: status })).status).toBe(200);
+    } finally {
+      console.log = orig;
+    }
+    const r = await read(s);
+    expect(r?.sequenceFinished).not.toBe(true);
+    expect(r?.step).toBe("monitor");
+    const line = lines.find((l) => l.includes("call_sequence_end"));
+    expect(JSON.parse(line!)).toEqual({
+      event: "call_sequence_end",
+      level: "info",
+      key: "a".repeat(64),
+      callStatus: status,
+    });
+  },
+);
 it("reconciles a late price exactly once on the original month and day", async () => {
   const s = stub();
   const day = "2026-10-31";

@@ -475,7 +475,9 @@ export class CallCoordinator {
       bound = true;
       current.sid = data.CallSid;
       if (data.kind === "twiml" && data.AnsweredBy) current.detection = data.AnsweredBy;
-      if (data.kind === "finished" && current.twimlClaimed) current.sequenceFinished = true;
+      // Twilio still follows the <Redirect> after a hang-up mid-<Play>; only a live call proves playback ended.
+      if (data.kind === "finished" && current.twimlClaimed && data.CallStatus === "in-progress")
+        current.sequenceFinished = true;
     });
     if (!bound) return new Response(null, { status: 403 });
     if (data.kind === "twiml") {
@@ -512,6 +514,14 @@ export class CallCoordinator {
       );
     }
     if (data.kind === "finished") {
+      console.log(
+        JSON.stringify({
+          event: "call_sequence_end",
+          level: "info",
+          key: r.key,
+          callStatus: String(data.CallStatus ?? "").slice(0, 20),
+        }),
+      );
       await this.change(r.key, (current) => {
         current.step = "monitor";
         current.claimed = true;

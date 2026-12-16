@@ -12,10 +12,10 @@ async function get(path: string, c: CallConfig): Promise<unknown> {
       signal: AbortSignal.timeout(10000),
       redirect: "manual",
     });
-    if (!r.ok) throw new Error();
+    if (!r.ok) throw new Error(`ElevenLabs ${path.split("/")[0]} HTTP ${r.status}`);
     return await r.json();
-  } catch {
-    throw new Error("ElevenLabs account unavailable");
+  } catch (e) {
+    throw new Error(e instanceof Error && e.message.startsWith("ElevenLabs ") ? e.message : "ElevenLabs account unavailable");
   }
 }
 /** Inspect current quota and verify configured voice/model access; never infer from tier name. */

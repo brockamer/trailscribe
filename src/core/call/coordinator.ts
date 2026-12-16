@@ -187,7 +187,8 @@ export class CallCoordinator {
             else await this.finish(record.key, "preparation_uncertain");
           }
         } else await this.run(record);
-      } catch {
+      } catch (e) {
+        console.log(JSON.stringify({ event: "call_step_failed", level: "error", key: record.key, step: record.step, error: e instanceof Error ? e.message.slice(0, 120) : "unknown" }));
         await this.finish(
           record.key,
           record.step === "dial" || record.step === "monitor" ? "unknown" : "failed",

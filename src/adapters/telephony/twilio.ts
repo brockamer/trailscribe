@@ -13,10 +13,10 @@ async function request(url: string, c: CallConfig, init: RequestInit = {}): Prom
       signal: init.signal ?? AbortSignal.timeout(10000),
       headers: { Authorization: auth(c), ...init.headers },
     });
-    if (!r.ok) throw new Error();
+    if (!r.ok) throw new Error(`Twilio ${new URL(url).hostname} HTTP ${r.status}`);
     return await r.json();
-  } catch {
-    throw new Error("Twilio request failed");
+  } catch (e) {
+    throw new Error(e instanceof Error && e.message.startsWith("Twilio ") ? e.message : "Twilio request failed");
   }
 }
 /** Resolve US destination and account-specific per-minute rate without paid lookup fields. */

@@ -7,6 +7,7 @@
  */
 
 export type ParsedCommand =
+  | { type: "call"; number: string; note: string }
   | { type: "ping" }
   | { type: "help" }
   | { type: "cost" }

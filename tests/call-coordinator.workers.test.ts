@@ -1,0 +1,478 @@
+import { sha256Hex } from "../src/core/idempotency.js";
+import { env, runInDurableObject, fetchMock } from "cloudflare:test";
+import { it, expect, afterEach } from "vitest";
+import type { Env } from "../src/env.js";
+import type { CallRecord } from "../src/core/call/types.js";
+import type { CallCoordinator } from "../src/core/call/coordinator.js";
+const bindings = env as unknown as Env;
+const stubs: DurableObjectStub[] = [];
+function stub() {
+  const s = bindings.TS_CALLS!.get(bindings.TS_CALLS!.newUniqueId());
+  stubs.push(s);
+  return s;
+}
+function record(): CallRecord {
+  return {
+    key: "a".repeat(64),
+    imei: "123456789012345",
+    number: "+12025550124",
+    note: "hello",
+    eventAt: Date.now(),
+    receivedAt: Date.now(),
+    stage: "dial_submitted",
+    step: "dial",
+    claimed: true,
+    generation: 1,
+    deadline: Date.now() + 30000,
+    day: new Date().toISOString().slice(0, 10),
+    reservation: 900000,
+    costs: {},
+    token: "test-correlation",
+    mediaToken: "media",
+    audioKey: "call/test.wav",
+  };
+}
+async function seed(s: DurableObjectStub, r: CallRecord) {
+  r.tokenHash = await sha256Hex(r.token ?? "");
+  await runInDurableObject(s, async (_instance, state) => {
+    await state.storage.put("call:" + r.key, r);
+    await state.storage.put("active", r.key);
+  });
+}
+async function read(s: DurableObjectStub) {
+  return runInDurableObject(s, async (_instance, state) =>
+    state.storage.get<CallRecord>("call:" + "a".repeat(64)),
+  );
+}
+function event(s: DurableObjectStub, extra: Record<string, string> = {}) {
+  return s.fetch("https://internal/event", {
+    method: "POST",
+    body: JSON.stringify({
+      key: "a".repeat(64),
+      token: "test-correlation",
+      kind: "status",
+      AccountSid: "AC" + "0".repeat(32),
+      CallSid: "CA" + "1".repeat(32),
+      To: "+12025550124",
+      From: "+12025550123",
+      CallStatus: "ringing",
+      ...extra,
+    }),
+  });
+}
+afterEach(async () => {
+  for (const s of stubs.splice(0))
+    await runInDurableObject(s, async (_i, state) => {
+      await state.storage.deleteAlarm();
+      await state.storage.deleteAll();
+    });
+  fetchMock.deactivate();
+});
+it("durably coalesces concurrent replay admissions", async () => {
+  const s = stub();
+  const r = record();
+  const call = () => s.fetch("https://internal/admit", { method: "POST", body: JSON.stringify(r) });
+  expect((await Promise.all([call(), call()])).map((r) => r.status)).toEqual([200, 200]);
+  await runInDurableObject(s, async (_instance, state) => {
+    expect((await state.storage.list({ prefix: "call:" })).size).toBe(1);
+    await state.storage.deleteAlarm();
+  });
+});
+it("binds an early signed callback and rejects a second SID", async () => {
+  const s = stub();
+  await seed(s, record());
+  expect((await event(s)).status).toBe(200);
+  expect((await read(s))?.sid).toBe("CA" + "1".repeat(32));
+  expect((await event(s, { CallSid: "CA" + "2".repeat(32) })).status).toBe(403);
+});
+it("rejects callback account, destination and correlation mismatch", async () => {
+  const s = stub();
+  await seed(s, record());
+  for (const e of [
+    { AccountSid: "AC" + "2".repeat(32) },
+    { To: "+12025550125" },
+    { token: "bad" },
+  ] as Record<string, string>[])
+    expect((await event(s, e)).status).toBeGreaterThanOrEqual(400);
+  expect((await read(s))?.sid).toBeUndefined();
+});
+it("only serves playback instructions once for a bound call", async () => {
+  const s = stub();
+  await seed(s, record());
+  const first = await event(s, { kind: "twiml", AnsweredBy: "human" });
+  expect(await first.text()).toContain("<Play>");
+  expect(await (await event(s, { kind: "twiml", AnsweredBy: "human" })).text()).not.toContain(
+    "<Play>",
+  );
+});
+it.each([
+  [80, '<Pause length="1"/><Play loop="2">'],
+  [81, '<Pause length="1"/><Play>'],
+  [undefined, '<Pause length="1"/><Play>'],
+])("pauses then plays with loop by duration %s", async (audioSeconds, expected) => {
+  const s = stub();
+  await seed(s, { ...record(), audioSeconds });
+  const xml = await (await event(s, { kind: "twiml", AnsweredBy: "human" })).text();
+  expect(xml).toContain(expected);
+  expect(xml).toContain("<Redirect");
+  expect(xml).toContain("<Hangup/>");
+});
+it("logs only the AnsweredBy value", async () => {
+  const s = stub();
+  await seed(s, record());
+  const lines: string[] = [];
+  const orig = console.log;
+  console.log = (m: unknown) => void lines.push(String(m));
+  try {
+    await event(s, { kind: "twiml", AnsweredBy: "human" });
+  } finally {
+    console.log = orig;
+  }
+  const line = lines.find((l) => l.includes("call_answered_by"))!;
+  expect(JSON.parse(line)).toEqual({
+    event: "call_answered_by",
+    level: "info",
+    key: "a".repeat(64),
+    answeredBy: "human",
+  });
+  expect(line).not.toMatch(/\+\d|test-correlation|media|CA1/);
+});
+it("rejects media after terminal state", async () => {
+  const s = stub();
+  await seed(s, { ...record(), stage: "terminal" });
+  expect(
+    (await s.fetch("https://internal/media?key=" + "a".repeat(64) + "&token=media")).status,
+  ).toBe(404);
+});
+it("does not retry an ambiguous create request on a repeated alarm", async () => {
+  const s = stub();
+  await seed(s, { ...record(), claimed: false, stage: "audio_ready" });
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  fetchMock
+    .get("https://api.twilio.com")
+    .intercept({ path: "/2010-04-01/Accounts/AC" + "0".repeat(32) + "/Calls.json", method: "POST" })
+    .replyWithError(new Error("response lost"));
+  await runInDurableObject(s, async (instance) => {
+    await (instance as CallCoordinator).alarm();
+  });
+  const r = await read(s);
+  expect(r?.claimed).toBe(true);
+  expect(r?.step).toBe("monitor");
+  await runInDurableObject(s, async (instance) => {
+    await (instance as CallCoordinator).alarm();
+  });
+  expect((await read(s))?.sid).toBeUndefined();
+  fetchMock.assertNoPendingInterceptors();
+});
+it("expired preparation frees the active slot without a provider request", async () => {
+  const s = stub();
+  await seed(s, { ...record(), stage: "preparing_audio", step: "audio", deadline: Date.now() - 1 });
+  await runInDurableObject(s, async (instance, state) => {
+    await (instance as CallCoordinator).alarm();
+    expect(await state.storage.get("active")).toBeUndefined();
+  });
+  expect((await read(s))?.outcome).toBe("preparation_uncertain");
+});
+it("atomically binds only one of two racing callback SIDs", async () => {
+  const s = stub();
+  await seed(s, record());
+  const responses = await Promise.all([event(s), event(s, { CallSid: "CA" + "2".repeat(32) })]);
+  expect(responses.map((x) => x.status).sort()).toEqual([200, 403]);
+});
+it("keeps reconciliation alive after playback finishes", async () => {
+  const s = stub();
+  await seed(s, { ...record(), twimlClaimed: true });
+  expect((await event(s, { kind: "finished", CallStatus: "in-progress" })).status).toBe(200);
+  const r = await read(s);
+  expect(r?.sequenceFinished).toBe(true);
+  expect(r?.stage).not.toBe("terminal");
+  expect(r?.step).toBe("monitor");
+});
+it.each(["completed", "ringing"])(
+  "does not count playback finished when the call was already %s (hang-up mid-message)",
+  async (status) => {
+    const s = stub();
+    await seed(s, { ...record(), twimlClaimed: true });
+    const lines: string[] = [];
+    const orig = console.log;
+    console.log = (m: unknown) => void lines.push(String(m));
+    try {
+      expect((await event(s, { kind: "finished", CallStatus: status })).status).toBe(200);
+    } finally {
+      console.log = orig;
+    }
+    const r = await read(s);
+    expect(r?.sequenceFinished).not.toBe(true);
+    expect(r?.step).toBe("monitor");
+    const line = lines.find((l) => l.includes("call_sequence_end"));
+    expect(JSON.parse(line!)).toEqual({
+      event: "call_sequence_end",
+      level: "info",
+      key: "a".repeat(64),
+      callStatus: status,
+    });
+  },
+);
+it("reconciles a late price exactly once on the original month and day", async () => {
+  const s = stub();
+  const day = "2026-10-31";
+  const sid = "CA" + "1".repeat(32);
+  await seed(s, {
+    ...record(),
+    day,
+    stage: "terminal",
+    outcome: "sequence_finished",
+    reported: true,
+    sid,
+    costs: { audio: { estimateUsd: 0.2, source: "estimate" } },
+    quote: {
+      e164: "+12025550124",
+      country: "US",
+      perMinuteUsd: 0.02,
+      detectionUsd: 0.0075,
+      verifiedAt: Date.now(),
+    },
+  });
+  const totals = async (period: string) =>
+    (await s.fetch("https://internal/totals?period=" + period)).json() as Promise<{
+      estimateUsd: number;
+      pending: number;
+    }>;
+  expect((await totals(day)).estimateUsd).toBeCloseTo(0.3075);
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  fetchMock
+    .get("https://api.twilio.com")
+    .intercept({
+      path: "/2010-04-01/Accounts/AC" + "0".repeat(32) + "/Calls/" + sid + ".json",
+      method: "GET",
+    })
+    .reply(200, { sid, status: "completed", price: "-0.02", price_unit: "USD" });
+  await runInDurableObject(s, async (instance) => {
+    await (instance as CallCoordinator).alarm();
+    await (instance as CallCoordinator).alarm();
+  });
+  expect((await totals(day)).estimateUsd).toBeCloseTo(0.2275);
+  expect(await totals(day.slice(0, 7))).toEqual(await totals(day));
+  expect((await totals(day)).pending).toBe(0);
+  fetchMock.assertNoPendingInterceptors();
+});
+it("late synthesis cannot revive a timed-out attempt or retain audio", async () => {
+  const s = stub();
+  await seed(s, {
+    ...record(),
+    stage: "preparing_audio",
+    step: "audio",
+    claimed: false,
+    script: "An automated message from Example. Hello.",
+  });
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  const eleven = fetchMock.get("https://api.elevenlabs.io");
+  eleven
+    .intercept({ path: "/v1/user/subscription", method: "GET" })
+    .reply(200, { status: "active", character_count: 0, character_limit: 10000 });
+  eleven
+    .intercept({ path: "/v1/voices/example", method: "GET" })
+    .reply(200, { voice_id: "example" });
+  eleven
+    .intercept({ path: "/v1/models", method: "GET" })
+    .reply(200, [{ model_id: "eleven_multilingual_v2", can_do_text_to_speech: true }]);
+  eleven
+    .intercept({ path: "/v1/text-to-speech/example?output_format=ulaw_8000", method: "POST" })
+    .reply(200, "xx")
+    .delay(150);
+  const first = runInDurableObject(s, async (instance) => {
+    await (instance as CallCoordinator).alarm();
+  });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  await runInDurableObject(s, async (instance, state) => {
+    const r = await state.storage.get<CallRecord>("call:" + "a".repeat(64));
+    expect(r?.claimed).toBe(true);
+    await state.storage.put("call:" + r!.key, { ...r, deadline: Date.now() - 1 });
+    await (instance as CallCoordinator).alarm();
+  });
+  await first;
+  expect((await read(s))?.stage).toBe("terminal");
+  expect((await read(s))?.outcome).toBe("preparation_uncertain");
+  expect(await bindings.TS_CALL_AUDIO!.get("call/" + "a".repeat(64) + ".wav")).toBeNull();
+  fetchMock.assertNoPendingInterceptors();
+});
+it("erases sensitive fields after a day while keeping a replay tombstone", async () => {
+  const s = stub();
+  await seed(s, {
+    ...record(),
+    stage: "terminal",
+    outcome: "refused",
+    reported: true,
+    receivedAt: Date.now() - 86400001,
+    quote: {
+      e164: "+12025550124",
+      country: "US",
+      perMinuteUsd: 0.02,
+      detectionUsd: 0.0075,
+      verifiedAt: 0,
+    },
+  });
+  await runInDurableObject(s, async (instance) => {
+    await (instance as CallCoordinator).alarm();
+  });
+  const r = await read(s);
+  expect(r?.note).toBe("");
+  expect(r?.number).toBe("");
+  expect(r?.imei).toBe("");
+  expect(r?.quote?.e164).toBe("");
+  expect(r?.key).toBe("a".repeat(64));
+});
+it("supports scoped audio GET, HEAD and byte ranges", async () => {
+  const s = stub();
+  await seed(s, record());
+  await bindings.TS_CALL_AUDIO!.put("call/test.wav", new Uint8Array([1, 2, 3, 4]));
+  const url = "https://internal/media?key=" + "a".repeat(64) + "&token=media";
+  const head = await s.fetch(url, { method: "HEAD" });
+  expect(head.status).toBe(200);
+  expect(await head.text()).toBe("");
+  expect(head.headers.get("Content-Length")).toBe("4");
+  const part = await s.fetch(url, { headers: { Range: "bytes=1-2" } });
+  expect(part.status).toBe(206);
+  expect(part.headers.get("Content-Range")).toBe("bytes 1-2/4");
+  expect([...new Uint8Array(await part.arrayBuffer())]).toEqual([2, 3]);
+  await bindings.TS_CALL_AUDIO!.delete("call/test.wav");
+});
+it("retains estimated telephony usage and pending count after private identifier erasure", async () => {
+  const s = stub();
+  const day = new Date().toISOString().slice(0, 10);
+  await seed(s, {
+    ...record(),
+    stage: "terminal",
+    outcome: "sequence_finished",
+    reported: true,
+    sid: "CA" + "1".repeat(32),
+    receivedAt: Date.now() - 86400001,
+    costs: { audio: { estimateUsd: 0.2, source: "estimate" } },
+    quote: {
+      e164: "+12025550124",
+      country: "US",
+      perMinuteUsd: 0.02,
+      detectionUsd: 0.0075,
+      verifiedAt: 0,
+    },
+  });
+  const totals = async () => (await s.fetch("https://internal/totals?period=" + day)).json();
+  const before = await totals();
+  await runInDurableObject(s, async (instance) => {
+    await (instance as CallCoordinator).alarm();
+  });
+  expect((await read(s))?.sid).toBeUndefined();
+  expect(await totals()).toEqual(before);
+});
+it.each(["busy", "no-answer", "completed"])(
+  "uses signed terminal %s evidence when status polling fails",
+  async (status) => {
+    const s = stub();
+    await seed(s, record());
+    expect((await event(s, { CallStatus: status })).status).toBe(200);
+    fetchMock.activate();
+    fetchMock.disableNetConnect();
+    fetchMock
+      .get("https://api.twilio.com")
+      .intercept({
+        path: "/2010-04-01/Accounts/AC" + "0".repeat(32) + "/Calls/CA" + "1".repeat(32) + ".json",
+        method: "GET",
+      })
+      .replyWithError(new Error("unavailable"));
+    await runInDurableObject(s, async (instance, state) => {
+      const r = await state.storage.get<CallRecord>("call:" + "a".repeat(64));
+      await state.storage.put("call:" + r!.key, {
+        ...r,
+        deadline: Date.now() - 1,
+        monitorAttempt: 2,
+      });
+      await (instance as CallCoordinator).alarm();
+    });
+    expect((await read(s))?.outcome).toBe(
+      status === "busy" ? "busy" : status === "no-answer" ? "no_answer" : "playback_unconfirmed",
+    );
+    fetchMock.assertNoPendingInterceptors();
+  },
+);
+it("R2 deletion failures do not prevent result delivery or timed private-data erasure", async () => {
+  const s = stub();
+  await seed(s, {
+    ...record(),
+    stage: "terminal",
+    outcome: "busy",
+    reported: false,
+    receivedAt: Date.now() - 86400001,
+  });
+  await runInDurableObject(s, async (instance, state) => {
+    const coordinator = instance as CallCoordinator;
+    // Replace only the R2 seam; storage, transactions and alarm execution remain real.
+    const owner = coordinator as unknown as { env: Env };
+    const original = owner.env;
+    owner.env = {
+      ...original,
+      TS_CALL_AUDIO: {
+        delete: async () => {
+          throw new Error("R2 unavailable");
+        },
+      } as unknown as R2Bucket,
+    };
+    try {
+      await coordinator.alarm();
+    } finally {
+      owner.env = original;
+    }
+    const r = await state.storage.get<CallRecord>("call:" + "a".repeat(64));
+    expect(r?.reported).toBe(true);
+    expect(r?.replyClaims?.[0]).toBe(true);
+    expect(r?.note).toBe("");
+    expect(r?.number).toBe("");
+    expect(r?.imei).toBe("");
+    expect(r?.audioKey).toBeDefined();
+  });
+});
+it("accounting writes nothing when usage is unchanged and updates both aggregates once when it changes", async () => {
+  const s = stub();
+  const r = { ...record(), stage: "terminal" as const, outcome: "sequence_finished" as const };
+  await seed(s, r);
+  await runInDurableObject(s, async (instance, state) => {
+    const puts: string[] = [];
+    const original = state.storage.transaction.bind(state.storage);
+    (state.storage as unknown as { transaction: unknown }).transaction = (
+      closure: (tx: DurableObjectTransaction) => Promise<unknown>,
+    ) =>
+      original(async (tx: DurableObjectTransaction) =>
+        closure(
+          new Proxy(tx, {
+            get(target, prop) {
+              if (prop === "put")
+                return (k: string, v: unknown) => {
+                  puts.push(String(k));
+                  return target.put(k, v);
+                };
+              const value = Reflect.get(target, prop) as unknown;
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          }),
+        ),
+      );
+    const account = (instance as unknown as { account(r: CallRecord): Promise<void> }).account.bind(
+      instance,
+    );
+    await account(r);
+    expect(puts.length).toBe(3);
+    puts.length = 0;
+    await account(r);
+    expect(puts).toEqual([]);
+    const current = (await state.storage.get<CallRecord>("call:" + r.key))!;
+    current.costs = { audio: { estimateUsd: 0.2, actualUsd: 0.2, source: "actual" } };
+    await state.storage.put("call:" + r.key, current);
+    await account(r);
+    expect(puts.filter((k) => k.startsWith("totals:")).length).toBe(2);
+    puts.length = 0;
+    await account(r);
+    expect(puts).toEqual([]);
+  });
+});

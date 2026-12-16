@@ -280,3 +280,26 @@ describe("P1-19 — unknown command path", () => {
     expect(snap.requests).toBe(0);
   });
 });
+test("cost reports call economic usage separately and suffix includes it once", async () => {
+  env.APPEND_COST_SUFFIX = "true";
+  env.TS_CALLS = {
+    idFromName: () => ({}),
+    get: () => ({
+      fetch: async () =>
+        Response.json({
+          requests: 1,
+          estimateUsd: 0.42,
+          actualUsd: 0.02,
+          pending: 1,
+          credits: 1000,
+          tokens: 800,
+        }),
+    }),
+  } as unknown as DurableObjectNamespace;
+  await postIpc(envelope("!cost"));
+  const pages = sendReplyMock.mock.calls[0][1];
+  expect(pages.join("")).toContain("Calls ~$0.42 usage · 1 pending");
+  expect(pages.join("")).toContain(" · ~$0.42");
+  expect(pages.reduce((n, p) => n + p.length, 0)).toBeLessThanOrEqual(320);
+  expect((await monthlyTotals(env)).usd_cost).toBe(0);
+});

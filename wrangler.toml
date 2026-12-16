@@ -14,6 +14,7 @@ compatibility_flags = ["nodejs_compat"]
 
 [vars]
 TRAILSCRIBE_ENV = "development"
+CALL_ENABLED = "false"
 GOOGLE_MAPS_BASE = "https://www.google.com/maps/search/?api=1&query="
 MAPSHARE_BASE = "https://share.garmin.com"
 TRACK_LOOKBACK_HOURS = "12"
@@ -98,8 +99,24 @@ preview_id = "1360f18e57d541cca9d5ad3628486024"
 [env.staging]
 name = "trailscribe-staging"
 
+# Capability URLs must not be stored in automatic Worker/DO invocation logs.
+# Explicit structured application logs remain enabled. Staging only: production
+# keeps its default invocation logs; it gets this same setting when calls are
+# activated there.
+[env.staging.observability]
+enabled = true
+head_sampling_rate = 1.0
+
+[env.staging.observability.logs]
+enabled = true
+invocation_logs = false
+
 [env.staging.vars]
 TRAILSCRIBE_ENV = "staging"
+CALL_ENABLED = "false"
+CALL_SENDER_NAME = "TrailScribe"
+CALL_PUBLIC_ORIGIN = "https://trailscribe-staging.trailscribe.workers.dev"
+ELEVENLABS_MODEL_ID = "eleven_flash_v2_5"
 GOOGLE_MAPS_BASE = "https://www.google.com/maps/search/?api=1&query="
 MAPSHARE_BASE = "https://share.garmin.com"
 TRACK_LOOKBACK_HOURS = "12"
@@ -129,6 +146,19 @@ IMAGE_PROVIDER = "replicate"
 IMAGE_MODEL = "black-forest-labs/flux-2-max"
 IMAGE_COST_PER_CALL_USD = "0.10"
 JOURNAL_IMAGE_PATH_TEMPLATE = "assets/images/{yyyy}-{mm}-{dd}-{slug}.{ext}"
+
+# Staging audio bucket provisioned with one-day expiration and no public access.
+[[env.staging.r2_buckets]]
+binding = "TS_CALL_AUDIO"
+bucket_name = "trailscribe-call-audio-staging"
+
+[[env.staging.durable_objects.bindings]]
+name = "TS_CALLS"
+class_name = "CallCoordinator"
+
+[[env.staging.migrations]]
+tag = "call-coordinator-v1"
+new_sqlite_classes = ["CallCoordinator"]
 
 [[env.staging.kv_namespaces]]
 binding = "TS_IDEMPOTENCY"
@@ -160,6 +190,7 @@ name = "trailscribe"
 
 [env.production.vars]
 TRAILSCRIBE_ENV = "production"
+CALL_ENABLED = "false"
 GOOGLE_MAPS_BASE = "https://www.google.com/maps/search/?api=1&query="
 MAPSHARE_BASE = "https://share.garmin.com"
 TRACK_LOOKBACK_HOURS = "12"
@@ -219,3 +250,4 @@ crons = ["0 */6 * * *"]
 [observability]
 enabled = true
 head_sampling_rate = 1.0
+

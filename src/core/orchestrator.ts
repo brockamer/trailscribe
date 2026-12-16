@@ -1,6 +1,7 @@
+import { combinedMonthlyTotals } from "./call/accounting.js";
 import type { ParsedCommand, OrchestrateResult, DeferredResult, ProviderWatch } from "./types.js";
 import type { Env } from "../env.js";
-import { monthlyTotals, recordTransaction, type LedgerSnapshot } from "./ledger.js";
+import { recordTransaction, type LedgerSnapshot } from "./ledger.js";
 import { handlePost } from "./commands/post.js";
 import { handleMail } from "./commands/mail.js";
 import { handleTodo } from "./commands/todo.js";
@@ -60,6 +61,8 @@ export async function orchestrate(
   ctx: OrchestratorContext,
 ): Promise<OrchestrateResult> {
   switch (command.type) {
+    case "call":
+      return { body: "Calls are not available." };
     case "ping":
       await recordTransaction({
         command: "ping",
@@ -70,8 +73,11 @@ export async function orchestrate(
     case "help":
       return { body: helpText() };
     case "cost": {
-      const snap = await monthlyTotals(ctx.env);
-      return { body: formatCostBody(snap) };
+      const totals = await combinedMonthlyTotals(ctx.env);
+      const callLine = totals.calls.requests
+        ? `\nCalls ~$${totals.calls.estimateUsd.toFixed(2)} usage · ${totals.calls.pending} pending`
+        : "";
+      return { body: formatCostBody(totals.ledger) + callLine };
     }
     case "post":
       return handlePost(command, ctx);

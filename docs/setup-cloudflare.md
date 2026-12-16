@@ -428,3 +428,7 @@ add at Settings → Secrets and variables → Actions:
   schema. The line's `variables` field names it (never the value); re-put that
   secret and confirm with `/health` → `env_ok: true`. Messages sent during the
   fault were answered 200 and dropped, so resend them from the device.
+
+## Optional one-way calling
+
+Calls remain disabled in all environments. Follow [call setup](call-setup.md) for the separately authorized Durable Object/R2 provisioning, secret setup and staging acceptance gate. Keep these resources and secrets during a disabled rollback so pending calls can reconcile.

@@ -31,6 +31,7 @@ export interface BuildReplyArgs {
    */
   links?: string[];
   costUsdMtd?: number;
+  costEstimated?: boolean;
   env: Env;
 }
 
@@ -57,10 +58,13 @@ export function buildReply({
   journalUrl,
   links = [],
   costUsdMtd,
+  costEstimated = false,
   env,
 }: BuildReplyArgs): string[] {
   const tail =
-    appendCostSuffix(env) && typeof costUsdMtd === "number" ? ` · $${costUsdMtd.toFixed(2)}` : "";
+    appendCostSuffix(env) && typeof costUsdMtd === "number"
+      ? ` · ${costEstimated ? "~" : ""}$${costUsdMtd.toFixed(2)}`
+      : "";
 
   const allLinks = journalUrl !== undefined ? [journalUrl + JOURNAL_LIVE_HINT, ...links] : links;
   if (allLinks.length > 0) return buildLinkReply(body, allLinks, tail);

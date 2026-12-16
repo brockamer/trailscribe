@@ -20,7 +20,7 @@ node scripts/set-call-style.mjs data/private/call-style.json --env staging
 
 The script validates locally, passes content only to Wrangler's stdin, suppresses child output and checks `/health`. `development` targets Wrangler's default environment; `staging` and `production` target named environments. A health failure after upload needs investigation: the secret may already have changed. Never paste the guide into command arguments. Keep the local file as the recoverable source.
 
-Use the stock library voice "Brother Wayne - Warm Southern Preacher" (voice ID `a4BsmeT8RITKlxlCY9PO`, already in the account's voices; credit rate 1.0; supports `eleven_flash_v2_5`). It replaced the operator's cloned voice on 2026-12-16. Library voices carry a removal notice period (730 days for this one); if the owner withdraws it, pick another library voice and update `ELEVENLABS_VOICE_ID`. A subscription upgrade or a higher-tier clone needs a separate decision. Do not infer capabilities from the subscription's marketing name.
+Use the stock library voice "David - The Movie Trailer" (voice ID `laTmoAT4stwoPzthxjZT`, already in the account's voices; credit rate 1.0; supports `eleven_flash_v2_5`). It replaced the operator's cloned voice on 2026-12-16, after a staging call with "Brother Wayne". Library voices carry a removal notice period (730 days for this one); if the owner withdraws it, pick another library voice and update `ELEVENLABS_VOICE_ID`. A subscription upgrade or a higher-tier clone needs a separate decision. Do not infer capabilities from the subscription's marketing name.
 
 ## Account and infrastructure gate
 

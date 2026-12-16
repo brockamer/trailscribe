@@ -1,3 +1,7 @@
+---
+**Shipped in #152, #152 on 2026-12-16. Final decisions captured in issue body.**
+---
+
 # One-way Call Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
@@ -8,7 +12,7 @@
 
 **Tech Stack:** Strict TypeScript, Hono, zod, Cloudflare Workers/Durable Objects/R2, native fetch/Web Crypto, Vitest and the installed Workers test pool. No new runtime packages.
 
-**Spec:** [Approved design](../specs/2026-11-05-one-way-call-design.md); PRD §8 D13.
+**Spec:** [Approved design](../../../specs/archived/2026-12/2026-11-05-one-way-call-design.md); PRD §8 D13.
 
 ## Issue: #152
 

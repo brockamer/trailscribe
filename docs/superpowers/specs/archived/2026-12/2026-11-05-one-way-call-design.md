@@ -1,3 +1,7 @@
+---
+**Shipped in #152, #152 on 2026-12-16. Final decisions captured in issue body.**
+---
+
 # One-way phone messages
 
 ## Issue: #152
@@ -120,7 +124,7 @@ Approved 2026-11-05: $0.50 target/$1 maximum and $5 daily limit; one outstanding
 
 ## Planning
 
-[Implementation plan](../plans/2026-11-05-one-way-call.md).
+[Implementation plan](../../../plans/archived/2026-12/2026-11-05-one-way-call.md).
 
 ## Sources checked 2026-11-05
 

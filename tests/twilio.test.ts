@@ -42,7 +42,9 @@ it("fails closed on denied pricing without retrying with the primary token", asy
     )
     .mockResolvedValueOnce(new Response("denied", { status: 403 }));
   vi.stubGlobal("fetch", f);
-  await expect(lookupDestination("2025550124", config())).rejects.toThrow("Twilio request failed");
+  await expect(lookupDestination("2025550124", config())).rejects.toThrow(
+    "Twilio pricing.twilio.com HTTP 403",
+  );
   expect(f).toHaveBeenCalledTimes(2);
 });
 it.each([new Error("PRIVATE"), new Response("PRIVATE", { status: 500 })])(

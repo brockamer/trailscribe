@@ -105,6 +105,38 @@ it("only serves playback instructions once for a bound call", async () => {
     "<Play>",
   );
 });
+it.each([
+  [90, '<Pause length="1"/><Play loop="2">'],
+  [91, '<Pause length="1"/><Play>'],
+  [undefined, '<Pause length="1"/><Play>'],
+])("pauses then plays with loop by duration %s", async (audioSeconds, expected) => {
+  const s = stub();
+  await seed(s, { ...record(), audioSeconds });
+  const xml = await (await event(s, { kind: "twiml", AnsweredBy: "human" })).text();
+  expect(xml).toContain(expected);
+  expect(xml).toContain("<Redirect");
+  expect(xml).toContain("<Hangup/>");
+});
+it("logs only the AnsweredBy value", async () => {
+  const s = stub();
+  await seed(s, record());
+  const lines: string[] = [];
+  const orig = console.log;
+  console.log = (m: unknown) => void lines.push(String(m));
+  try {
+    await event(s, { kind: "twiml", AnsweredBy: "human" });
+  } finally {
+    console.log = orig;
+  }
+  const line = lines.find((l) => l.includes("call_answered_by"))!;
+  expect(JSON.parse(line)).toEqual({
+    event: "call_answered_by",
+    level: "info",
+    key: "a".repeat(64),
+    answeredBy: "human",
+  });
+  expect(line).not.toMatch(/\+\d|test-correlation|media|CA1/);
+});
 it("rejects media after terminal state", async () => {
   const s = stub();
   await seed(s, { ...record(), stage: "terminal" });
@@ -223,7 +255,7 @@ it("late synthesis cannot revive a timed-out attempt or retain audio", async () 
     .intercept({ path: "/v1/models", method: "GET" })
     .reply(200, [{ model_id: "eleven_multilingual_v2", can_do_text_to_speech: true }]);
   eleven
-    .intercept({ path: "/v1/text-to-speech/example?output_format=pcm_16000", method: "POST" })
+    .intercept({ path: "/v1/text-to-speech/example?output_format=ulaw_8000", method: "POST" })
     .reply(200, "xx")
     .delay(150);
   const first = runInDurableObject(s, async (instance) => {

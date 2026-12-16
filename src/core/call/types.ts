@@ -79,6 +79,7 @@ export interface CallRecord extends CallRequest {
   tokenHash?: string;
   mediaToken?: string;
   audioKey?: string;
+  audioSeconds?: number;
   detection?: string;
   sequenceFinished?: boolean;
   twimlClaimed?: boolean;

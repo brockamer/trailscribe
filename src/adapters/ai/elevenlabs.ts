@@ -15,7 +15,12 @@ async function get(path: string, c: CallConfig): Promise<unknown> {
     if (!r.ok) throw new Error(`ElevenLabs ${path.split("/")[0]} HTTP ${r.status}`);
     return await r.json();
   } catch (e) {
-    throw new Error(e instanceof Error && e.message.startsWith("ElevenLabs ") ? e.message : "ElevenLabs account unavailable");
+    throw new Error(
+      e instanceof Error && e.message.startsWith("ElevenLabs ")
+        ? e.message
+        : "ElevenLabs account unavailable",
+      { cause: e },
+    );
   }
 }
 /** Inspect current quota and verify configured voice/model access; never infer from tier name. */
@@ -54,11 +59,11 @@ export async function synthesizeOnce(
   text: string,
   c: CallConfig,
   signal: AbortSignal,
-): Promise<{ pcm: Uint8Array; credits?: number; requestId?: string }> {
+): Promise<{ ulaw: Uint8Array; credits?: number; requestId?: string }> {
   try {
     if (!text || text.length > 2400) throw new Error();
     const r = await fetch(
-      `https://api.elevenlabs.io/v1/text-to-speech/${c.ELEVENLABS_VOICE_ID}?output_format=pcm_16000`,
+      `https://api.elevenlabs.io/v1/text-to-speech/${c.ELEVENLABS_VOICE_ID}?output_format=ulaw_8000`,
       {
         method: "POST",
         headers: { "xi-api-key": c.ELEVENLABS_API_KEY, "Content-Type": "application/json" },
@@ -76,7 +81,7 @@ export async function synthesizeOnce(
         const { done, value } = await reader.read();
         if (done) break;
         length += value.length;
-        if (length > 5760000) {
+        if (length > 1440000) {
           await reader.cancel();
           throw new Error();
         }
@@ -85,14 +90,14 @@ export async function synthesizeOnce(
     } finally {
       reader.releaseLock();
     }
-    if (!length || length % 2) throw new Error();
-    const pcm = new Uint8Array(length);
+    if (!length) throw new Error();
+    const ulaw = new Uint8Array(length);
     let offset = 0;
     for (const chunk of chunks) {
-      pcm.set(chunk, offset);
+      ulaw.set(chunk, offset);
       offset += chunk.length;
     }
-    return { pcm, requestId: r.headers.get("request-id") ?? undefined };
+    return { ulaw, requestId: r.headers.get("request-id") ?? undefined };
   } catch {
     throw new Error("ElevenLabs request failed");
   }

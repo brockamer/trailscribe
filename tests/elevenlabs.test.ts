@@ -12,13 +12,13 @@ it("does not retry a synthesis timeout or leak upstream text", async () => {
   );
   expect(f).toHaveBeenCalledTimes(1);
 });
-it("requests bounded PCM and reports unknown credits honestly", async () => {
-  const f = vi.fn().mockResolvedValue(new Response(new Uint8Array([0, 0])));
+it("requests bounded mu-law and reports unknown credits honestly", async () => {
+  const f = vi.fn().mockResolvedValue(new Response(new Uint8Array([0xff, 0xff])));
   vi.stubGlobal("fetch", f);
   const result = await synthesizeOnce("Hello", config(), new AbortController().signal);
-  expect(f.mock.calls[0][0]).toContain("output_format=pcm_16000");
+  expect(f.mock.calls[0][0]).toContain("output_format=ulaw_8000");
   expect(result.credits).toBeUndefined();
-  expect(result.pcm.length).toBe(2);
+  expect(result.ulaw.length).toBe(2);
 });
 it("rejects exhausted credit quota before dialing", async () => {
   vi.stubGlobal(

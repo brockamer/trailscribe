@@ -5,7 +5,7 @@ import { parseCallConfig, type CallConfig } from "./config.js";
 import type { CallRecord, CallRequest, CallTotals, CallOutcome } from "./types.js";
 import { admissionRefusal, estimateCallMicroUsd } from "./policy.js";
 import { callScriptRequest, generateCallScript } from "./script.js";
-import { pcmToWav } from "./audio.js";
+import { normalizeUlaw, ulawToWav } from "./audio.js";
 import { lookupDestination, createCallOnce, readCall } from "../../adapters/telephony/twilio.js";
 import { inspectSubscription, synthesizeOnce } from "../../adapters/ai/elevenlabs.js";
 import { buildReply } from "../reply.js";
@@ -22,6 +22,8 @@ const requestSchema = z.object({
   number: z.string().max(32),
   note: z.string().max(1600),
 });
+// Twilio TimeLimit is 250 s and machine detection can take 60 s: 1 + 2*90 + 60 < 250.
+const MAX_LOOPED_AUDIO_SECONDS = 90;
 const terminalStatuses = ["completed", "busy", "failed", "no-answer", "canceled"];
 /** Conservative user-visible outcomes; no claim that a person heard the message. */
 export function formatCallOutcome(r: CallRecord): string {
@@ -188,7 +190,15 @@ export class CallCoordinator {
           }
         } else await this.run(record);
       } catch (e) {
-        console.log(JSON.stringify({ event: "call_step_failed", level: "error", key: record.key, step: record.step, error: e instanceof Error ? e.message.slice(0, 120) : "unknown" }));
+        console.log(
+          JSON.stringify({
+            event: "call_step_failed",
+            level: "error",
+            key: record.key,
+            step: record.step,
+            error: e instanceof Error ? e.message.slice(0, 120) : "unknown",
+          }),
+        );
         await this.finish(
           record.key,
           record.step === "dial" || record.step === "monitor" ? "unknown" : "failed",
@@ -320,7 +330,7 @@ export class CallCoordinator {
       if (quota.remainingCredits < r.script!.length * c.rates.ttsCreditsPerChar)
         throw new Error("Credits insufficient");
       const speech = await synthesizeOnce(r.script!, c, signal);
-      const audio = pcmToWav(speech.pcm);
+      const audio = ulawToWav(normalizeUlaw(speech.ulaw));
       const audioKey = "call/" + r.key + ".wav";
       if (!this.env.TS_CALL_AUDIO) throw new Error();
       await this.env.TS_CALL_AUDIO.put(audioKey, audio.bytes);
@@ -328,6 +338,7 @@ export class CallCoordinator {
       const tokenHash = await sha256Hex(token);
       const applied = await this.advance(r, (current) => {
         current.audioKey = audioKey;
+        current.audioSeconds = audio.durationSeconds;
         current.token = token;
         current.tokenHash = tokenHash;
         current.mediaToken = crypto.randomUUID() + crypto.randomUUID();
@@ -465,6 +476,14 @@ export class CallCoordinator {
     });
     if (!bound) return new Response(null, { status: 403 });
     if (data.kind === "twiml") {
+      console.log(
+        JSON.stringify({
+          event: "call_answered_by",
+          level: "info",
+          key: r.key,
+          answeredBy: String(data.AnsweredBy ?? "").slice(0, 40),
+        }),
+      );
       if (updated!.twimlClaimed) return this.xml("<Hangup/>");
       if (data.AnsweredBy !== "human" && !data.AnsweredBy?.startsWith("machine_end")) {
         await this.finish(r.key, "playback_unconfirmed");
@@ -481,8 +500,12 @@ export class CallCoordinator {
       const base = c.CALL_PUBLIC_ORIGIN.replace(/\/$/, "");
       const media = base + `/call/audio/${r.key}?token=${r.mediaToken}`;
       const finished = base + `/twilio/call/finished?key=${r.key}&token=${data.token}`;
+      const play =
+        updated!.audioSeconds !== undefined && updated!.audioSeconds <= MAX_LOOPED_AUDIO_SECONDS
+          ? '<Play loop="2">'
+          : "<Play>";
       return this.xml(
-        `<Play>${media.replaceAll("&", "&amp;")}</Play><Redirect method="POST">${finished.replaceAll("&", "&amp;")}</Redirect><Hangup/>`,
+        `<Pause length="1"/>${play}${media.replaceAll("&", "&amp;")}</Play><Redirect method="POST">${finished.replaceAll("&", "&amp;")}</Redirect><Hangup/>`,
       );
     }
     if (data.kind === "finished") {

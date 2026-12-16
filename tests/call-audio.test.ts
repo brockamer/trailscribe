@@ -48,3 +48,13 @@ it("caps gain at 4x", () => {
   expect(ulawDecode(out[0])).toBeGreaterThan(1900);
   expect(ulawDecode(out[0])).toBeLessThan(2100);
 });
+
+it("pads an odd-length data chunk with mu-law silence and counts the pad in RIFF size", () => {
+  const result = ulawToWav(new Uint8Array(3).fill(0x10));
+  const v = new DataView(result.bytes.buffer);
+  expect(result.bytes.length).toBe(62);
+  expect(v.getUint32(4, true)).toBe(result.bytes.length - 8);
+  expect(v.getUint32(54, true)).toBe(3);
+  expect(result.bytes[61]).toBe(0xff);
+  expect(result.durationSeconds).toBe(3 / 8000);
+});

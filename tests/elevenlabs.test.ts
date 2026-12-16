@@ -51,11 +51,11 @@ it.each([{}, { model_id: "other", can_do_text_to_speech: true }])(
     await expect(inspectSubscription(config())).rejects.toThrow();
   },
 );
-it("does not retry a synthesis server error", async () => {
+it("does not retry a synthesis server error and reports only its status", async () => {
   const f = vi.fn().mockResolvedValue(new Response("PRIVATE", { status: 503 }));
   vi.stubGlobal("fetch", f);
   await expect(synthesizeOnce("hello", config(), new AbortController().signal)).rejects.toThrow(
-    "ElevenLabs request failed",
+    /^ElevenLabs tts HTTP 503$/,
   );
   expect(f).toHaveBeenCalledTimes(1);
 });

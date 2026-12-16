@@ -106,8 +106,8 @@ it("only serves playback instructions once for a bound call", async () => {
   );
 });
 it.each([
-  [90, '<Pause length="1"/><Play loop="2">'],
-  [91, '<Pause length="1"/><Play>'],
+  [80, '<Pause length="1"/><Play loop="2">'],
+  [81, '<Pause length="1"/><Play>'],
   [undefined, '<Pause length="1"/><Play>'],
 ])("pauses then plays with loop by duration %s", async (audioSeconds, expected) => {
   const s = stub();

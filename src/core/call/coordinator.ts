@@ -22,8 +22,9 @@ const requestSchema = z.object({
   number: z.string().max(32),
   note: z.string().max(1600),
 });
-// Twilio TimeLimit is 250 s and machine detection can take 60 s: 1 + 2*90 + 60 < 250.
-const MAX_LOOPED_AUDIO_SECONDS = 90;
+// Twilio TimeLimit is 250 s and machine detection can take 60 s: 1 + 2*80 + 60 = 221,
+// leaving ~29 s for media fetch so the <Redirect> to `finished` still runs.
+const MAX_LOOPED_AUDIO_SECONDS = 80;
 const terminalStatuses = ["completed", "busy", "failed", "no-answer", "canceled"];
 /** Conservative user-visible outcomes; no claim that a person heard the message. */
 export function formatCallOutcome(r: CallRecord): string {

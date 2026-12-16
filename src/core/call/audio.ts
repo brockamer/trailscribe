@@ -37,13 +37,14 @@ export function normalizeUlaw(ulaw: Uint8Array): Uint8Array {
 /** Wrap bounded 8 kHz mono mu-law in a WAV (format tag 7) without estimating from text. */
 export function ulawToWav(ulaw: Uint8Array): { bytes: Uint8Array; durationSeconds: number } {
   if (!ulaw.length || ulaw.length > MAX_ULAW_BYTES) throw new Error("Invalid call audio duration");
-  const bytes = new Uint8Array(58 + ulaw.length);
+  const pad = ulaw.length % 2; // RIFF chunks are word-aligned; pad an odd data chunk.
+  const bytes = new Uint8Array(58 + ulaw.length + pad);
   const v = new DataView(bytes.buffer);
   const text = (offset: number, s: string) => {
     for (let i = 0; i < s.length; i++) v.setUint8(offset + i, s.charCodeAt(i));
   };
   text(0, "RIFF");
-  v.setUint32(4, 50 + ulaw.length, true);
+  v.setUint32(4, 50 + ulaw.length + pad, true);
   text(8, "WAVE");
   text(12, "fmt ");
   v.setUint32(16, 18, true);
@@ -60,5 +61,6 @@ export function ulawToWav(ulaw: Uint8Array): { bytes: Uint8Array; durationSecond
   text(50, "data");
   v.setUint32(54, ulaw.length, true);
   bytes.set(ulaw, 58);
+  if (pad) bytes[58 + ulaw.length] = 0xff; // mu-law silence
   return { bytes, durationSeconds: ulaw.length / 8000 };
 }

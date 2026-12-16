@@ -72,7 +72,7 @@ export async function synthesizeOnce(
         redirect: "manual",
       },
     );
-    if (!r.ok || !r.body) throw new Error();
+    if (!r.ok || !r.body) throw new Error(`ElevenLabs tts HTTP ${r.status}`);
     const reader = r.body.getReader();
     const chunks: Uint8Array[] = [];
     let length = 0;
@@ -98,7 +98,12 @@ export async function synthesizeOnce(
       offset += chunk.length;
     }
     return { ulaw, requestId: r.headers.get("request-id") ?? undefined };
-  } catch {
-    throw new Error("ElevenLabs request failed");
+  } catch (e) {
+    throw new Error(
+      e instanceof Error && e.message.startsWith("ElevenLabs tts HTTP ")
+        ? e.message
+        : "ElevenLabs request failed",
+      { cause: e },
+    );
   }
 }

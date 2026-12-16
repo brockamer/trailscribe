@@ -50,7 +50,7 @@ Rates JSON fields are `llmInputPer1k`, `llmOutputPer1k`, `ttsUsdPerCredit`, `tts
 
 ## Recovery and rollback
 
-One attempt may be outstanding per deployment. Paid-stage claims and their wake-up alarms are durable before provider requests. An uncertain paid request is never automatically repeated. LLM preparation has 90 seconds, audio preparation 180 seconds; scripts are at most 2,400 characters and measured audio at most 180 seconds including disclosure. Ring timeout is 30 seconds, machine detection 60 seconds and connected call limit 250 seconds.
+One attempt may be outstanding per deployment. Paid-stage claims and their wake-up alarms are durable before provider requests. An uncertain paid request is never automatically repeated. LLM preparation has 90 seconds, audio preparation 180 seconds; scripts are at most 2,400 characters and measured audio at most 180 seconds including disclosure. Ring timeout is 45 seconds (raised from 30 on 2026-12-16: the operator's phone sent to voicemail after 30 s, so no voicemail was left), machine detection 60 seconds and connected call limit 250 seconds.
 
 Twilio callbacks require an exact-URL signature plus matching account, destination, caller ID, correlation capability and bound Call SID. Unknown callbacks cannot create attempts. Audio uses separate scoped capabilities; terminal state revokes access. Replies use durable per-page claims without transport retries; a lost result reply cannot trigger another call.
 

@@ -75,7 +75,8 @@ export async function createCallOnce(
     Method: "POST",
     StatusCallback: args.statusUrl,
     StatusCallbackMethod: "POST",
-    Timeout: "30",
+    // Many phones send to voicemail after ~30 s of ringing; 30 s here left no voicemail (#152, 2026-12-16).
+    Timeout: "45",
     TimeLimit: "250",
     MachineDetection: "DetectMessageEnd",
     MachineDetectionTimeout: "60",

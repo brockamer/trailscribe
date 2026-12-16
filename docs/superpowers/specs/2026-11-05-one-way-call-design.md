@@ -66,7 +66,7 @@ An alarm reconciles a known SID using read-only provider status calls. Suggested
 
 Use synchronous `MachineDetection=DetectMessageEnd` with a bounded detection timeout. On human detection, play the audio; on machine greeting-end detection, play after the greeting. On fax or unknown detection, hang up and report uncertain/unsupported delivery. A long greeting can therefore prevent delivery. Detection delay may make a human hang up.
 
-Proposed limits: 30-second ring timeout, 60-second machine-detection timeout and 250-second connected-call time limit, allowing the full 180-second message plus greeting and overhead. Confirm provider parameter ranges in implementation planning.
+Proposed limits: 30-second ring timeout (raised to 45 seconds on 2026-12-16 after a staging test; see `docs/call-setup.md`), 60-second machine-detection timeout and 250-second connected-call time limit, allowing the full 180-second message plus greeting and overhead. Confirm provider parameter ranges in implementation planning.
 
 TwiML performs `<Play>` once, then requests a signed completion endpoint via `<Redirect>`, then hangs up. The endpoint records that playback instructions reached the end. A call marked `completed` by Twilio alone does not establish full playback. Do not say a person heard or understood the message, or that a voicemail system saved it.
 

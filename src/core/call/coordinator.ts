@@ -25,6 +25,8 @@ const requestSchema = z.object({
 // Twilio TimeLimit is 250 s and machine detection can take 60 s: 1 + 2*80 + 60 = 221,
 // leaving ~29 s for media fetch so the <Redirect> to `finished` still runs.
 const MAX_LOOPED_AUDIO_SECONDS = 80;
+// First status check after dialing: ring Timeout 45 s + TimeLimit 250 s + 60 s margin.
+const MONITOR_AFTER_DIAL_MS = 355000;
 const terminalStatuses = ["completed", "busy", "failed", "no-answer", "canceled"];
 /** Conservative user-visible outcomes; no claim that a person heard the message. */
 export function formatCallOutcome(r: CallRecord): string {
@@ -386,18 +388,18 @@ export class CallCoordinator {
           current.sid = created.sid;
           current.stage = "active";
           current.step = "monitor";
-          current.deadline = Date.now() + 340000;
+          current.deadline = Date.now() + MONITOR_AFTER_DIAL_MS;
           current.claimed = true;
         });
       } catch {
         await this.change(r.key, (current) => {
           if (current.stage !== "terminal") {
             current.step = "monitor";
-            current.deadline = Date.now() + 340000;
+            current.deadline = Date.now() + MONITOR_AFTER_DIAL_MS;
           }
         });
       }
-      await this.schedule(Date.now() + 340000);
+      await this.schedule(Date.now() + MONITOR_AFTER_DIAL_MS);
     }
   }
   private async monitor(r: CallRecord): Promise<void> {

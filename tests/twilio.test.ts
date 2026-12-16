@@ -78,6 +78,7 @@ it("sets bounded call parameters", async () => {
     new AbortController().signal,
   );
   const form = f.mock.calls[0][1].body as URLSearchParams;
+  expect(form.get("Timeout")).toBe("45");
   expect(form.get("TimeLimit")).toBe("250");
   expect(form.get("MachineDetection")).toBe("DetectMessageEnd");
   expect(form.getAll("StatusCallbackEvent")).toContain("completed");

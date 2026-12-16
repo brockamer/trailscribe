@@ -81,6 +81,7 @@ it("sets bounded call parameters", async () => {
   expect(form.get("Timeout")).toBe("60");
   expect(form.get("TimeLimit")).toBe("250");
   expect(form.get("MachineDetection")).toBe("DetectMessageEnd");
+  expect(form.get("MachineDetectionTimeout")).toBe("59");
   expect(form.getAll("StatusCallbackEvent")).toContain("completed");
 });
 it("rejects non-US +1 before pricing", async () => {

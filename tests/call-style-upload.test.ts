@@ -62,3 +62,10 @@ it.each([
   }
   expect(cli).toBe(worker);
 });
+it("refuses development and spawns nothing", async () => {
+  const spawn = vi.fn();
+  await expect(
+    uploadStyle(raw, "development", "https://example.test", { spawn, fetch: vi.fn() }),
+  ).rejects.toThrow(/\.dev\.vars/);
+  expect(spawn).not.toHaveBeenCalled();
+});

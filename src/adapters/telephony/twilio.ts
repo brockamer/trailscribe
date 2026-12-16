@@ -79,7 +79,7 @@ export async function createCallOnce(
     Timeout: "60",
     TimeLimit: "250",
     MachineDetection: "DetectMessageEnd",
-    MachineDetectionTimeout: "60",
+    MachineDetectionTimeout: "59",
   });
   for (const event of ["initiated", "ringing", "answered", "completed"])
     body.append("StatusCallbackEvent", event);

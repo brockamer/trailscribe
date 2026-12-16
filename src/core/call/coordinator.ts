@@ -653,6 +653,11 @@ export class CallCoordinator {
       if (!current) return;
       const totals = usageTotals(current);
       const old = current.accounted ?? blank();
+      if (
+        (Object.keys(totals) as (keyof CallTotals)[]).every((k) => totals[k] === old[k]) &&
+        current.accounted
+      )
+        return;
       for (const period of [r.day, r.day.slice(0, 7)]) {
         const aggregate = (await tx.get<CallTotals>("totals:" + period)) ?? blank();
         for (const k of Object.keys(totals) as (keyof CallTotals)[])

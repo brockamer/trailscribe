@@ -141,6 +141,21 @@ export function logEnvInvalid(path: string, problems: EnvProblem[]): void {
 }
 
 /**
+ * True for any message that looks like an attempt at `!call` (also `!call:`,
+ * `!call2025550123`, `! call`, `!CALL`). Such text carries a phone number and a
+ * private note and must never reach a log line. Logging only; dispatch is
+ * unchanged.
+ */
+export function looksLikeCallAttempt(text: string): boolean {
+  return /^\s*!\s*cal/i.test(text);
+}
+
+function logSafeFreeText(text: string | undefined | null): string | null {
+  if (text == null) return null;
+  return looksLikeCallAttempt(text) ? "[omitted: private call]" : text;
+}
+
+/**
  * Hono app factory. Lives in its own module so tests can call `makeApp()`
  * and drive the handler via `app.request(...)` without Miniflare.
  */
@@ -234,7 +249,7 @@ export function makeApp() {
       rawBodySample:
         Array.isArray((body as GarminEnvelope)?.Events) &&
         (body as GarminEnvelope).Events.some(
-          (e) => typeof e?.freeText === "string" && /^!call(?:\s|$)/i.test(e.freeText.trim()),
+          (e) => typeof e?.freeText === "string" && looksLikeCallAttempt(e.freeText),
         )
           ? "[omitted: private call]"
           : rawBody.slice(0, 1024),
@@ -569,7 +584,7 @@ async function handleEvent(
       level: "info",
       imei: event.imei,
       reason: "non-command",
-      freeTextPreview: trimmed.slice(0, 80),
+      freeTextPreview: logSafeFreeText(trimmed)?.slice(0, 80) ?? null,
       key,
     });
     await markCompleted(env, key);
@@ -586,7 +601,7 @@ async function handleEvent(
       level: "info",
       imei: event.imei,
       verb: hint.verb,
-      freeText: event.freeText ?? null,
+      freeText: logSafeFreeText(event.freeText),
       key,
     });
     await sendPagesWithCheckpoint(env, key, event.imei, buildReply({ body: hint.text, env }));
@@ -598,7 +613,7 @@ async function handleEvent(
       event: "parse_unknown",
       level: "info",
       imei: event.imei,
-      freeText: event.freeText ?? null,
+      freeText: logSafeFreeText(event.freeText),
       key,
     });
     const messages = buildReply({ body: "Unknown command. Try !help", env });

@@ -433,3 +433,46 @@ it("R2 deletion failures do not prevent result delivery or timed private-data er
     expect(r?.audioKey).toBeDefined();
   });
 });
+it("accounting writes nothing when usage is unchanged and updates both aggregates once when it changes", async () => {
+  const s = stub();
+  const r = { ...record(), stage: "terminal" as const, outcome: "sequence_finished" as const };
+  await seed(s, r);
+  await runInDurableObject(s, async (instance, state) => {
+    const puts: string[] = [];
+    const original = state.storage.transaction.bind(state.storage);
+    (state.storage as unknown as { transaction: unknown }).transaction = (
+      closure: (tx: DurableObjectTransaction) => Promise<unknown>,
+    ) =>
+      original(async (tx: DurableObjectTransaction) =>
+        closure(
+          new Proxy(tx, {
+            get(target, prop) {
+              if (prop === "put")
+                return (k: string, v: unknown) => {
+                  puts.push(String(k));
+                  return target.put(k, v);
+                };
+              const value = Reflect.get(target, prop) as unknown;
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          }),
+        ),
+      );
+    const account = (instance as unknown as { account(r: CallRecord): Promise<void> }).account.bind(
+      instance,
+    );
+    await account(r);
+    expect(puts.length).toBe(3);
+    puts.length = 0;
+    await account(r);
+    expect(puts).toEqual([]);
+    const current = (await state.storage.get<CallRecord>("call:" + r.key))!;
+    current.costs = { audio: { estimateUsd: 0.2, actualUsd: 0.2, source: "actual" } };
+    await state.storage.put("call:" + r.key, current);
+    await account(r);
+    expect(puts.filter((k) => k.startsWith("totals:")).length).toBe(2);
+    puts.length = 0;
+    await account(r);
+    expect(puts).toEqual([]);
+  });
+});

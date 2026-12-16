@@ -57,3 +57,49 @@ it("does not log malformed call text", async () => {
   );
   expect(JSON.stringify(log.mock.calls)).not.toContain("PRIVATE_NOTE");
 });
+it.each([
+  "!call: 2025550123 PRIVATE_NOTE",
+  "!call2025550123 PRIVATE_NOTE",
+  "! call 2025550123 PRIVATE_NOTE",
+  "!CALL 2025550123 PRIVATE_NOTE",
+  "  !calll 2025550123 PRIVATE_NOTE",
+])("never logs digits or note of loose call text %s", async (text) => {
+  const env = makeTestEnv();
+  const body = structuredClone(fixture);
+  body.Events[0].freeText = text;
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  await makeApp().request(
+    "/garmin/ipc",
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-outbound-auth-token": env.GARMIN_INBOUND_TOKEN,
+      },
+      body: JSON.stringify(body),
+    },
+    env,
+  );
+  const logged = JSON.stringify(log.mock.calls);
+  expect(logged).not.toContain("PRIVATE_NOTE");
+  expect(logged).not.toContain("2025550123");
+});
+it("still logs ordinary command text", async () => {
+  const env = makeTestEnv();
+  const body = structuredClone(fixture);
+  body.Events[0].freeText = "!post hello";
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  await makeApp().request(
+    "/garmin/ipc",
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-outbound-auth-token": env.GARMIN_INBOUND_TOKEN,
+      },
+      body: JSON.stringify(body),
+    },
+    env,
+  );
+  expect(JSON.stringify(log.mock.calls)).toContain("!post hello");
+});

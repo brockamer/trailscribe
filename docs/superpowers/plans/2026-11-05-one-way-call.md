@@ -23,7 +23,7 @@ Status: native offline implementation complete. Tasks 1–8 and the offline port
 - US destinations only; no recipient allowlist, conversation, recording or transcription.
 - $0.50 target, $1 attempt ceiling and $5 daily reserved ceiling in UTC; account for included credits as estimated economic usage.
 - One outstanding attempt; never automatically repeat a claimed paid request with an uncertain outcome.
-- Preparation deadlines: 90 seconds LLM, 180 seconds synthesis. Ring timeout 30 seconds, machine detection 60 seconds, connected call limit 250 seconds.
+- Preparation deadlines: 90 seconds LLM, 180 seconds synthesis. Ring timeout 30 seconds, machine detection 59 seconds, connected call limit 250 seconds.
 - Minimal replay records seven days; reject unseen events older than 24 hours; delete sensitive request data within 24 hours; audio cleanup within one day.
 - Guide source is local/private; runtime secret and LLM transfer approved. Do not commit populated guides, samples, billing records or actual destination numbers.
 - New infrastructure justified by D13; existing token budget still applies. No paid probes, purchases, calls, deployment or activation without specific authorization.

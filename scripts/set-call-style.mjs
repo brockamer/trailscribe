@@ -37,8 +37,11 @@ export async function uploadStyle(
   deps = { spawn: spawnSync, fetch: globalThis.fetch },
 ) {
   const guide = validateStyle(raw);
-  if (!["development", "staging", "production"].includes(target))
-    throw new Error("Invalid target environment");
+  if (target === "development")
+    throw new Error(
+      "development is not uploadable: the default Worker name is the production Worker. Put CALL_STYLE_JSON in .dev.vars for local development.",
+    );
+  if (!["staging", "production"].includes(target)) throw new Error("Invalid target environment");
   const url = new URL(origin);
   if (
     url.protocol !== "https:" ||
@@ -49,14 +52,7 @@ export async function uploadStyle(
     url.hash
   )
     throw new Error("CALL_PUBLIC_ORIGIN must be an HTTPS origin");
-  const args = [
-    "exec",
-    "wrangler",
-    "secret",
-    "put",
-    "CALL_STYLE_JSON",
-    ...(target === "development" ? [] : ["--env", target]),
-  ];
+  const args = ["exec", "wrangler", "secret", "put", "CALL_STYLE_JSON", "--env", target];
   const result = deps.spawn("pnpm", args, {
     input: JSON.stringify(guide),
     stdio: ["pipe", "ignore", "ignore"],
@@ -78,7 +74,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log("Private call style uploaded; Worker environment is healthy.");
   } catch {
     console.error(
-      "Call style setup failed. Verify the local file, --env target, CALL_PUBLIC_ORIGIN, Wrangler access and Worker health.",
+      "Usage: set-call-style.mjs <file> --env staging|production. For local development put CALL_STYLE_JSON in .dev.vars; this script cannot target it.\n" +
+        "Call style setup failed. Verify the local file, --env target, CALL_PUBLIC_ORIGIN, Wrangler access and Worker health.",
     );
     process.exitCode = 1;
   }

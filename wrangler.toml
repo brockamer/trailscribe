@@ -99,6 +99,18 @@ preview_id = "1360f18e57d541cca9d5ad3628486024"
 [env.staging]
 name = "trailscribe-staging"
 
+# Capability URLs must not be stored in automatic Worker/DO invocation logs.
+# Explicit structured application logs remain enabled. Staging only: production
+# keeps its default invocation logs; it gets this same setting when calls are
+# activated there.
+[env.staging.observability]
+enabled = true
+head_sampling_rate = 1.0
+
+[env.staging.observability.logs]
+enabled = true
+invocation_logs = false
+
 [env.staging.vars]
 TRAILSCRIBE_ENV = "staging"
 CALL_ENABLED = "false"
@@ -239,8 +251,3 @@ crons = ["0 */6 * * *"]
 enabled = true
 head_sampling_rate = 1.0
 
-# Capability URLs must not be stored in automatic Worker/DO invocation logs.
-# Explicit structured application logs remain enabled.
-[observability.logs]
-enabled = true
-invocation_logs = false

@@ -1,0 +1,296 @@
+import { describe, test, expect, vi, beforeEach, afterEach, type MockInstance } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { makeApp } from "../src/app.js";
+import { makeTestEnv } from "./helpers/env.js";
+import {
+  handleStopTrack,
+  readOpenSessionStart,
+  readSessionStart,
+  recordSessionStart,
+} from "../src/core/tracking.js";
+import { readTrackNotes } from "../src/core/track-notes.js";
+import { sendReply } from "../src/adapters/outbound/garmin-ipc-inbound.js";
+import * as mapshareMod from "../src/adapters/location/mapshare.js";
+import * as narrativeMod from "../src/core/narrative.js";
+import * as publishMod from "../src/adapters/publish/github-pages.js";
+import * as geocodeMod from "../src/adapters/location/geocode.js";
+import * as weatherMod from "../src/adapters/location/weather.js";
+import type { GarminEvent } from "../src/core/types.js";
+import type { Env } from "../src/env.js";
+
+vi.mock("../src/adapters/ai/openrouter.js");
+vi.mock("../src/adapters/outbound/garmin-ipc-inbound.js", () => ({
+  sendReply: vi.fn().mockResolvedValue({ count: 1 }),
+}));
+
+// #342: a Stop (mc 12) and a Start (mc 10) delivered in one burst, in either
+// order, must not corrupt `track_start:<imei>`. Driven through the webhook
+// because half of the bug lives in app.ts.
+
+const FIXTURE_KML = readFileSync(
+  resolve(__dirname, "fixtures/mapshare/pch-2026-05-02.kml"),
+  "utf8",
+);
+const EMPTY_KML =
+  '<?xml version="1.0"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document/></kml>';
+const IMEI = "300052030374220";
+const T0 = Date.parse("2026-05-02T15:51:30Z");
+const T = Date.parse("2026-05-02T16:24:30Z");
+const POSTED = {
+  url: "https://brockamer.github.io/trailscribe-journal/2026/05/02/pch.html",
+  path: "_posts/2026-05-02-pch.md",
+  sha: "abc",
+};
+
+const stop = (ts: number): GarminEvent => ({ imei: IMEI, messageCode: 12, timeStamp: ts });
+const start = (ts: number): GarminEvent => ({ imei: IMEI, messageCode: 10, timeStamp: ts });
+const note = (ts: number, text: string): GarminEvent => ({
+  imei: IMEI,
+  messageCode: 3,
+  timeStamp: ts,
+  freeText: `!note ${text}`,
+});
+
+function deliverer(env: Env) {
+  const app = makeApp();
+  return (events: GarminEvent[]) =>
+    app.request(
+      "/garmin/ipc",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-outbound-auth-token": env.GARMIN_INBOUND_TOKEN,
+        },
+        body: JSON.stringify({ Version: "2.0", Events: events }),
+      },
+      env,
+    );
+}
+
+const sentReplies = (): string[] => vi.mocked(sendReply).mock.calls.map((c) => c[1][0]);
+
+let lines: Record<string, unknown>[];
+const logged = (event: string) => lines.filter((l) => l.event === event);
+
+let env: Env;
+let deliver: ReturnType<typeof deliverer>;
+let fetchSpy: MockInstance<typeof mapshareMod.fetchMapShareKml>;
+let narrativeSpy: MockInstance<typeof narrativeMod.generateTrackNarrative>;
+let publishSpy: MockInstance<typeof publishMod.publishTrackPost>;
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  vi.mocked(sendReply).mockReset();
+  vi.mocked(sendReply).mockResolvedValue({ count: 1 });
+  lines = [];
+  const capture = (line: unknown) => {
+    try {
+      lines.push(JSON.parse(String(line)) as Record<string, unknown>);
+    } catch {
+      // not a structured line
+    }
+  };
+  vi.spyOn(console, "log").mockImplementation(capture);
+  vi.spyOn(console, "error").mockImplementation(capture);
+  vi.spyOn(console, "warn").mockImplementation(capture);
+  env = makeTestEnv({ IMEI_ALLOWLIST: IMEI });
+  deliver = deliverer(env);
+  fetchSpy = vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue(FIXTURE_KML);
+  vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
+  vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+  narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
+    title: "PCH and back",
+    haiku: "a\nb\nc",
+    body: "Run + beach + return.",
+    usage: { prompt_tokens: 100, completion_tokens: 50 },
+  });
+  publishSpy = vi.spyOn(publishMod, "publishTrackPost").mockResolvedValue(POSTED);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("Stop and Start out of order (#342)", () => {
+  test("Start lands first, Stop has an earlier timestamp: closes the previous outing, new session stays open", async () => {
+    await deliver([start(T0)]);
+    await deliver([start(T + 15_000)]);
+    await deliver([stop(T)]);
+
+    expect(fetchSpy).toHaveBeenCalledWith(expect.anything(), T0, T);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    expect(sentReplies()).toHaveLength(1);
+    expect(sentReplies()[0]).toMatch(/^Track posted: /);
+    expect(sentReplies().join("\n")).not.toMatch(/no breadcrumbs/);
+    expect(logged("track_stop_closes_previous")).toHaveLength(1);
+
+    // The new session is open, unstamped, and no longer carries the old start.
+    expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
+    await deliver([note(T + 60_000, "new outing")]);
+    expect((await readTrackNotes(env, IMEI)).notes.map((n) => n.text)).toEqual(["new outing"]);
+  });
+
+  test("a second stale Stop after that is silent and does not post the old outing twice", async () => {
+    await deliver([start(T0)]);
+    await deliver([start(T + 15_000)]);
+    await deliver([stop(T)]);
+    vi.mocked(sendReply).mockClear();
+    await deliver([stop(T - 1000)]);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    expect(sendReply).not.toHaveBeenCalled();
+    expect(logged("track_stop_stale")).toHaveLength(1);
+  });
+
+  test("stale Stop with no earlier session: no reply, record untouched, !note still accepted", async () => {
+    await deliver([start(T + 15_000)]);
+    await deliver([stop(T)]);
+
+    expect(sendReply).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(logged("track_stop_stale")).toHaveLength(1);
+    expect(logged("track_stop_stale")[0].level).toBe("warn");
+    expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
+    await deliver([note(T + 60_000, "still going")]);
+    expect((await readTrackNotes(env, IMEI)).notes).toHaveLength(1);
+  });
+
+  test("a Stop older than both starts is stale: it does not close the previous outing", async () => {
+    await deliver([start(T0)]);
+    await deliver([start(T + 15_000)]);
+    // Earlier than T0 itself, so it belongs to neither recorded session.
+    await deliver([stop(T0 - 60_000)]);
+
+    expect(sendReply).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(logged("track_stop_closes_previous")).toHaveLength(0);
+    expect(logged("track_stop_stale")).toHaveLength(1);
+    expect(await readSessionStart(env, IMEI)).toEqual({
+      startedAt: T + 15_000,
+      previousStartedAt: T0,
+    });
+  });
+
+  test("identical timestamp, Start first: posts the previous outing with its notes, then no session is open", async () => {
+    await deliver([start(T0)]);
+    await deliver([note(T - 120_000, "last stretch")]);
+    await deliver([start(T)]);
+    await deliver([stop(T)]);
+
+    expect(fetchSpy).toHaveBeenCalledWith(expect.anything(), T0, T);
+    expect(narrativeSpy.mock.calls[0][0].notes?.map((n: { text: string }) => n.text)).toEqual([
+      "last stretch",
+    ]);
+    expect(narrativeSpy.mock.calls[0][0].metrics.distanceKm).toBeGreaterThan(0);
+    expect(sentReplies().some((r) => /^Track posted: /.test(r))).toBe(true);
+    expect(await readSessionStart(env, IMEI)).toBeNull();
+    expect(await readOpenSessionStart(env, IMEI)).toBeNull();
+    expect((await readTrackNotes(env, IMEI)).notes).toEqual([]);
+  });
+
+  test("identical timestamp, Stop first and it refused: the same-timestamp Start is ignored", async () => {
+    fetchSpy.mockResolvedValue(EMPTY_KML);
+    await deliver([start(T0)]);
+    await deliver([stop(T)]);
+    expect(sentReplies()[0]).toMatch(/no breadcrumbs/);
+    // The refusal leaves the record stamped {T0, stoppedAt: T}.
+    await deliver([start(T)]);
+
+    expect(logged("track_session_start_ignored")).toHaveLength(1);
+    expect(logged("track_session_start_ignored")[0].reason).toBe("same_as_stop");
+    expect(await readOpenSessionStart(env, IMEI)).toBeNull();
+  });
+
+  test("identical timestamp, Stop first and it finished: the late Start opens a session (known residual, #153)", async () => {
+    // Once the Stop has posted and cleared the record there is nothing left to
+    // tell the Start it is spurious, and no new key is invented for it. This
+    // pins the current behaviour; the next real Stop or the 24h TTL clears it.
+    await deliver([start(T0)]);
+    await deliver([stop(T)]);
+    expect(await readSessionStart(env, IMEI)).toBeNull();
+    await deliver([start(T)]);
+    expect(await readOpenSessionStart(env, IMEI)).toBe(T);
+  });
+
+  test("a Start landing during a running Stop keeps the new session and its notes", async () => {
+    await deliver([start(T0)]);
+    narrativeSpy.mockImplementationOnce(async () => {
+      await deliver([start(T + 15_000)]);
+      await deliver([note(T + 30_000, "next outing")]);
+      return {
+        title: "t",
+        haiku: "a\nb\nc",
+        body: "b",
+        usage: { prompt_tokens: 1, completion_tokens: 1 },
+      };
+    });
+    await deliver([stop(T)]);
+
+    expect(sentReplies().some((r) => /^Track posted: /.test(r))).toBe(true);
+    expect(logged("track_session_changed_during_stop").length).toBeGreaterThan(0);
+    expect(await readOpenSessionStart(env, IMEI)).toBe(T + 15_000);
+    expect((await readTrackNotes(env, IMEI)).notes.map((n) => n.text)).toEqual(["next outing"]);
+    await deliver([note(T + 60_000, "and more")]);
+    expect((await readTrackNotes(env, IMEI)).notes).toHaveLength(2);
+  });
+
+  test("a retried Stop reuses the checkpointed window even though a Start landed in between", async () => {
+    await recordSessionStart(env, IMEI, T0);
+    fetchSpy.mockRejectedValueOnce(new Error("mapshare down"));
+    await expect(handleStopTrack(stop(T), env, "idem-342-retry")).rejects.toThrow(/mapshare down/);
+
+    await recordSessionStart(env, IMEI, T + 15_000);
+    await handleStopTrack(stop(T), env, "idem-342-retry");
+
+    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T);
+    expect(logged("track_stop_stale")).toHaveLength(0);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
+  });
+
+  test("a plain retried Stop finds its own stamp and does not report a changed session", async () => {
+    await recordSessionStart(env, IMEI, T0);
+    fetchSpy.mockRejectedValueOnce(new Error("mapshare down"));
+    await expect(handleStopTrack(stop(T), env, "idem-342-plain")).rejects.toThrow(/mapshare down/);
+    await handleStopTrack(stop(T), env, "idem-342-plain");
+
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    expect(logged("track_session_changed_during_stop")).toHaveLength(0);
+    expect(await readSessionStart(env, IMEI)).toBeNull();
+  });
+});
+
+describe("recordSessionStart (#342)", () => {
+  test("a re-delivered Start leaves the record unchanged", async () => {
+    await recordSessionStart(env, IMEI, T0);
+    await recordSessionStart(env, IMEI, T + 1000);
+    expect((await recordSessionStart(env, IMEI, T + 1000)).status).toBe("unchanged");
+    expect(await readSessionStart(env, IMEI)).toEqual({
+      startedAt: T + 1000,
+      previousStartedAt: T0,
+    });
+  });
+
+  test("an older Start arriving late is ignored", async () => {
+    await recordSessionStart(env, IMEI, T);
+    const res = await recordSessionStart(env, IMEI, T0);
+    expect(res).toEqual({ status: "ignored", reason: "older_than_open" });
+    expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T });
+  });
+
+  test("a newer Start over an open one carries previousStartedAt", async () => {
+    await recordSessionStart(env, IMEI, T0);
+    expect((await recordSessionStart(env, IMEI, T)).status).toBe("recorded");
+    expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T, previousStartedAt: T0 });
+  });
+
+  test("a Start over a stamped record opens fresh, without previousStartedAt", async () => {
+    await env.TS_TRACKS.put(
+      `track_start:${IMEI}`,
+      JSON.stringify({ startedAt: T0, stoppedAt: T0 + 1000 }),
+    );
+    await recordSessionStart(env, IMEI, T);
+    expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T });
+  });
+});

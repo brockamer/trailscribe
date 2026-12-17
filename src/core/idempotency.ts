@@ -71,6 +71,9 @@ export type OpName =
   | "track_kml"
   | "track_ledger"
   | "track_publish"
+  // The Stop's session window, resolved once (#342): a retry reuses it even if a
+  // Start landed between attempts.
+  | "track_window"
   // Ledger writes are side effects too (#235 review): they were unguarded, so a
   // re-delivered event whose narrative/image checkpoints cache-hit would still
   // re-record the spend and double-count `!cost`.

@@ -1537,6 +1537,7 @@ describe("Q6-A: Stop stamps the session stopped (#300)", () => {
 
   test("a fresh Start reopens the session", async () => {
     const env = makeTestEnv();
+    await recordSessionStart(env, IMEI, S0);
     await markSessionStopped(env, IMEI, { startedAt: S0 }, S0 + 1000);
     await recordSessionStart(env, IMEI, S0 + 5000);
     expect(await readOpenSessionStart(env, IMEI)).toBe(S0 + 5000);
@@ -1566,6 +1567,9 @@ describe("handleStopTrack — track notes (#300)", () => {
   test("Stop feeds only in-window entries to narrative and publish, then clears the store", async () => {
     const env = makeTestEnv();
     const { narrativeSpy, publishSpy } = await stubHappyPath(env);
+    // #342: an older Start no longer overwrites an open newer one, so drop the
+    // helper's seeded session before recording the earlier one.
+    await env.TS_TRACKS.delete(`track_start:${IMEI}`);
     await recordSessionStart(env, IMEI, SS);
     await putJSON(env.TS_TRACKS, KEY, {
       notes: [

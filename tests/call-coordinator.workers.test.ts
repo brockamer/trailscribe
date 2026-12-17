@@ -820,3 +820,87 @@ it("an already-accounted record with unchanged totals still releases its reserva
     expect(await state.storage.get<number>("reserved:" + r.day)).toBe(0);
   });
 });
+it("a billed but invalid script response records its spend and releases the reservation", async () => {
+  const s = stub();
+  const r = {
+    ...record(),
+    claimed: false,
+    stage: "preparing_script" as const,
+    step: "script" as const,
+  };
+  await seed(s, r);
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  fetchMock
+    .get("https://llm.test")
+    .intercept({ path: "/chat/completions", method: "POST" })
+    .reply(200, {
+      choices: [{ message: { content: "not json" }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150, cost: 0.03 },
+    });
+  const reserved = await runInDurableObject(s, async (instance, state) => {
+    Object.assign((instance as unknown as { env: Env }).env, {
+      LLM_BASE_URL: "https://llm.test",
+      LLM_API_KEY: "x",
+      LLM_MODEL: "m",
+      LLM_PROVIDER_HEADERS_JSON: "",
+    });
+    await state.storage.put("reserved:" + r.day, 900000);
+    await (instance as CallCoordinator).alarm();
+    await (instance as CallCoordinator).alarm();
+    return state.storage.get<number>("reserved:" + r.day);
+  });
+  const after = await read(s);
+  expect(after?.outcome).toBe("not_placed");
+  expect(after?.failedStep).toBe("script");
+  expect(after?.costs.script).toMatchObject({ actualUsd: 0.03, source: "actual" });
+  expect(reserved).toBe(30000);
+  fetchMock.assertNoPendingInterceptors();
+});
+it("a failed script cost write keeps the original script failure outcome", async () => {
+  const s = stub();
+  const r = {
+    ...record(),
+    claimed: false,
+    stage: "preparing_script" as const,
+    step: "script" as const,
+  };
+  await seed(s, r);
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  fetchMock
+    .get("https://llm.test")
+    .intercept({ path: "/chat/completions", method: "POST" })
+    .reply(200, {
+      choices: [{ message: { content: "not json" }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    });
+  const lines: string[] = [];
+  const warn = console.warn;
+  console.warn = (m: unknown) => void lines.push(String(m));
+  try {
+    await runInDurableObject(s, async (instance) => {
+      Object.assign((instance as unknown as { env: Env }).env, {
+        LLM_BASE_URL: "https://llm.test",
+        LLM_API_KEY: "x",
+        LLM_MODEL: "m",
+        LLM_PROVIDER_HEADERS_JSON: "",
+      });
+      const co = instance as unknown as { change: (...a: unknown[]) => Promise<unknown> };
+      const orig = co.change.bind(instance);
+      let n = 0;
+      co.change = async (...a: unknown[]) => {
+        if (++n === 2) throw new Error("storage");
+        return orig(...a);
+      };
+      await (instance as CallCoordinator).alarm();
+      await (instance as CallCoordinator).alarm();
+    });
+  } finally {
+    console.warn = warn;
+  }
+  const after = await read(s);
+  expect(after?.outcome).toBe("not_placed");
+  expect(after?.failedStep).toBe("script");
+  expect(lines.some((l) => l.includes("call_script_cost_write_failed"))).toBe(true);
+});

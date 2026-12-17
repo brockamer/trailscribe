@@ -4,7 +4,13 @@ import type { Env } from "../../env.js";
 import { parseCallConfig, type CallConfig } from "./config.js";
 import type { CallRecord, CallRequest, CallTotals, CallOutcome } from "./types.js";
 import { admissionRefusal, estimateCallMicroUsd } from "./policy.js";
-import { callScriptRequest, generateCallScript } from "./script.js";
+import {
+  callScriptRequest,
+  generateCallScript,
+  scriptCost,
+  isValidUsage,
+  CallScriptError,
+} from "./script.js";
 import { normalizeUlaw, ulawToWav } from "./audio.js";
 import {
   lookupDestination,
@@ -345,18 +351,31 @@ export class CallCoordinator {
       }
       await this.schedule();
     } else if (r.step === "script") {
-      const script = await generateCallScript(r.note, c, this.env, signal);
+      let script: Awaited<ReturnType<typeof generateCallScript>>;
+      try {
+        script = await generateCallScript(r.note, c, this.env, signal);
+      } catch (e) {
+        // A response was billed even though its content failed validation: record the spend
+        // before the record reaches terminal so accounting can release the reservation.
+        const usage = e instanceof CallScriptError ? e.usage : undefined;
+        // Deliberately no generation/deadline guard: billed usage must never be dropped.
+        if (isValidUsage(usage)) {
+          try {
+            await this.change(r.key, (current) => {
+              if (current.stage !== "terminal") current.costs.script = scriptCost(usage, c.rates);
+            });
+          } catch {
+            // Keep the original script error; a storage fault must not change the outcome.
+            console.warn(
+              JSON.stringify({ event: "call_script_cost_write_failed", level: "warn", key: r.key }),
+            );
+          }
+        }
+        throw e;
+      }
       await this.advance(r, (current) => {
         current.script = script.text;
-        current.costs.script = {
-          estimateUsd:
-            (script.usage.prompt_tokens * c.rates.llmInputPer1k) / 1000 +
-            (script.usage.completion_tokens * c.rates.llmOutputPer1k) / 1000,
-          actualUsd: script.usage.cost,
-          promptTokens: script.usage.prompt_tokens,
-          completionTokens: script.usage.completion_tokens,
-          source: script.usage.cost === undefined ? "estimate" : "actual",
-        };
+        current.costs.script = scriptCost(script.usage, c.rates);
         current.stage = "preparing_audio";
         current.step = "audio";
       });

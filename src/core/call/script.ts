@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Env } from "../../env.js";
 import { CallScriptError } from "./errors.js";
 import type { CallConfig } from "./config.js";
+import type { UsageCost } from "./types.js";
 import {
   chatCompletion,
   type ChatCompletionRequest,
@@ -39,6 +40,16 @@ export function callScriptRequest(note: string, c: CallConfig, env: Env): ChatCo
     },
   };
 }
+const usageSchema = z.object({
+  prompt_tokens: z.number().nonnegative(),
+  completion_tokens: z.number().nonnegative(),
+  total_tokens: z.number().nonnegative(),
+  cost: z.number().nonnegative().optional(),
+});
+/** True when the provider's usage block is well formed enough to sum into spend. */
+export function isValidUsage(usage: unknown): usage is ChatCompletionResponse["usage"] {
+  return usageSchema.safeParse(usage).success;
+}
 /** Expand once with bounded output; upstream error details remain private. */
 export async function generateCallScript(
   note: string,
@@ -65,15 +76,25 @@ export async function generateCallScript(
       .parse(JSON.parse(r.choices[0].message.content));
     const text = `An automated message from ${c.CALL_SENDER_NAME}. ${parsed.text}`;
     if (text.length > 2400) throw new CallScriptError("too_long", usage);
-    z.object({
-      prompt_tokens: z.number().nonnegative(),
-      completion_tokens: z.number().nonnegative(),
-      total_tokens: z.number().nonnegative(),
-      cost: z.number().nonnegative().optional(),
-    }).parse(r.usage);
+    usageSchema.parse(r.usage);
     return { text, usage: r.usage };
   } catch (e) {
     if (e instanceof CallScriptError) throw e;
     throw new CallScriptError("invalid", usage, { cause: e });
   }
+}
+/** Spend record for one script LLM call; the provider's cost wins over the rate estimate. */
+export function scriptCost(
+  usage: ChatCompletionResponse["usage"],
+  rates: { llmInputPer1k: number; llmOutputPer1k: number },
+): UsageCost {
+  return {
+    estimateUsd:
+      (usage.prompt_tokens * rates.llmInputPer1k) / 1000 +
+      (usage.completion_tokens * rates.llmOutputPer1k) / 1000,
+    actualUsd: usage.cost,
+    promptTokens: usage.prompt_tokens,
+    completionTokens: usage.completion_tokens,
+    source: usage.cost === undefined ? "estimate" : "actual",
+  };
 }

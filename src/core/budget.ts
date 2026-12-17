@@ -1,7 +1,8 @@
+import { log } from "../adapters/logging/worker-logs.js";
 import type { Env } from "../env.js";
 import { dailyTokenBudget } from "../env.js";
 import { readCallTotals } from "./call/client.js";
-import { dailyTotals } from "./ledger.js";
+import { dailyTotals, formatDay } from "./ledger.js";
 
 /**
  * Estimated prompt+completion tokens consumed by a typical `!post` narrative.
@@ -40,21 +41,38 @@ export interface BudgetCheckResult {
  * `day` (UTC, YYYY-MM-DD; default today) is read once and used for both the
  * ledger and the call totals, so a midnight crossing cannot mix two days.
  *
+ * If the call totals cannot be read, they count as 0 and one
+ * `call_totals_unavailable` warning is logged (non-call commands keep working).
+ *
  * Reads today's totals from the daily ledger (P1-11). KV reads are cheap
  * but not free; callers should call this once per command, not per LLM call.
  */
 export async function checkBudget(
   env: Env,
   estimated: number,
-  day: string = new Date().toISOString().slice(0, 10),
+  day: string = formatDay(Date.now()),
 ): Promise<BudgetCheckResult> {
   const budget = dailyTokenBudget(env);
   if (budget === 0) {
     return { allowed: true, remaining: Number.POSITIVE_INFINITY };
   }
   const today = await dailyTotals(env, day);
-  const calls = await readCallTotals(day, env);
-  const used = today.prompt_tokens + today.completion_tokens + calls.tokens;
+  // Fail open for non-call commands: an unreadable call-totals store must not
+  // stop post/brief/ai/camp. `!call` admission passes TS_CALLS: undefined, skips
+  // this read, and refuses on its own storage failure (#340 C5).
+  let callTokens = 0;
+  try {
+    callTokens = (await readCallTotals(day, env)).tokens;
+  } catch (e) {
+    // Error name only: a message could carry a URL or response text.
+    log({
+      event: "call_totals_unavailable",
+      level: "warn",
+      day,
+      reason: e instanceof Error ? e.name : "unknown",
+    });
+  }
+  const used = today.prompt_tokens + today.completion_tokens + callTokens;
   const remaining = budget - used;
   return { allowed: remaining >= estimated, remaining };
 }

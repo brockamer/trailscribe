@@ -236,7 +236,8 @@ function formatMonth(ms: number): string {
   return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}`;
 }
 
-function formatDay(ms: number): string {
+/** UTC calendar day, YYYY-MM-DD. The one day format shared by the ledger and the budget gate. */
+export function formatDay(ms: number): string {
   const d = new Date(ms);
   return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
 }

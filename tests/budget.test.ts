@@ -136,3 +136,57 @@ describe("checkBudget — one UTC day", () => {
     expect(periods).toEqual(["2026-12-17"]);
   });
 });
+
+describe("checkBudget — call totals unavailable (#340 C5)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test("a failing TS_CALLS store fails open with call tokens 0 and one warn line", async () => {
+    await recordTransaction({
+      command: "post",
+      usage: { prompt_tokens: 200, completion_tokens: 100 },
+      env,
+    });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const callEnv = {
+      ...env,
+      TS_CALLS: {
+        idFromName: () => "id",
+        get: () => ({ fetch: async () => new Response("down", { status: 503 }) }),
+      },
+    } as unknown as Env;
+    const r = await checkBudget(callEnv, 400);
+    expect(r).toEqual({ allowed: true, remaining: 700 });
+    const lines = err.mock.calls.map((c) => JSON.parse(String(c[0])));
+    const warns = lines.filter((l) => l.event === "call_totals_unavailable");
+    expect(warns).toHaveLength(1);
+    expect(warns[0].level).toBe("warn");
+    expect(warns[0].reason).toBe("Error");
+  });
+
+  test("a thrown fetch error also fails open", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const callEnv = {
+      ...env,
+      TS_CALLS: {
+        idFromName: () => "id",
+        get: () => ({
+          fetch: async () => {
+            throw new Error("network");
+          },
+        }),
+      },
+    } as unknown as Env;
+    expect(await checkBudget(callEnv, 400)).toEqual({ allowed: true, remaining: 1000 });
+  });
+
+  test("TS_CALLS undefined never calls fetch and logs nothing", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const callEnv = { ...env, TS_CALLS: undefined } as unknown as Env;
+    expect(await checkBudget(callEnv, 400)).toEqual({ allowed: true, remaining: 1000 });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(err).not.toHaveBeenCalled();
+  });
+});

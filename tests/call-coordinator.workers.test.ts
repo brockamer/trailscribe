@@ -934,3 +934,58 @@ it("a 402 from the script request ends as not placed at the script step", async 
   expect(after?.failedStep).toBe("script");
   fetchMock.assertNoPendingInterceptors();
 });
+
+it("preflight checks the budget for the record's admission day", async () => {
+  const s = stub();
+  const day = "2026-01-05";
+  const r = {
+    ...record(),
+    stage: "admitted",
+    step: "preflight",
+    claimed: false,
+    day,
+  } as CallRecord;
+  await seed(s, r);
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  fetchMock
+    .get("https://lookups.twilio.com")
+    .intercept({ path: /^\/v2\/PhoneNumbers\// })
+    .reply(200, JSON.stringify({ valid: true, country_code: "US", phone_number: "+12025550124" }));
+  fetchMock
+    .get("https://pricing.twilio.com")
+    .intercept({ path: /^\/v2\/Voice\/Numbers\// })
+    .reply(
+      200,
+      JSON.stringify({ price_unit: "USD", outbound_call_prices: [{ current_price: "0.02" }] }),
+    );
+  const eleven = fetchMock.get("https://api.elevenlabs.io");
+  eleven
+    .intercept({ path: "/v1/user/subscription", method: "GET" })
+    .reply(200, { status: "active", character_count: 0, character_limit: 100000 });
+  eleven
+    .intercept({ path: "/v1/voices/example", method: "GET" })
+    .reply(200, { voice_id: "example" });
+  eleven
+    .intercept({ path: "/v1/models", method: "GET" })
+    .reply(200, [{ model_id: "eleven_multilingual_v2", can_do_text_to_speech: true }]);
+  const keys: string[] = [];
+  await runInDurableObject(s, async (instance) => {
+    Object.assign((instance as unknown as { env: Env }).env, {
+      DAILY_TOKEN_BUDGET: "50000",
+      TS_LEDGER: {
+        get: async (key: string) => {
+          keys.push(key);
+          return key === "ledger:" + day
+            ? { period: day, prompt_tokens: 49000, completion_tokens: 900 }
+            : null;
+        },
+      },
+    });
+    await (instance as CallCoordinator).alarm();
+  });
+  expect(keys).toEqual(["ledger:" + day]);
+  const after = await read(s);
+  expect(after?.outcome).toBe("not_placed");
+  expect(after?.failedStep).toBe("preflight");
+});

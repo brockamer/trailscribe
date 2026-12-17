@@ -203,3 +203,36 @@ export function selectSessionEntries(
 export async function clearTrackNotes(env: Env, imei: string): Promise<void> {
   await env.TS_TRACKS.delete(trackNotesKey(imei));
 }
+
+/**
+ * Delete only the entries of the closed outing, `startedAt <= sentAt <= closedAt`
+ * (#342), and keep the rest: a newer session's entries (later) and an earlier
+ * outing's still-retryable ones (before). Removes the key when nothing is left.
+ */
+export async function clearTrackNotesBetween(
+  env: Env,
+  imei: string,
+  startedAt: number,
+  closedAt: number,
+): Promise<void> {
+  const rec = await readTrackNotes(env, imei);
+  const keep = <T extends { sentAt: number }>(list: T[]): T[] =>
+    list.filter(
+      (e) =>
+        !(
+          !!e &&
+          typeof e === "object" &&
+          typeof e.sentAt === "number" &&
+          e.sentAt >= startedAt &&
+          e.sentAt <= closedAt
+        ),
+    );
+  const next = { notes: keep(rec.notes), posts: keep(rec.posts) };
+  if (next.notes.length === 0 && next.posts.length === 0) {
+    await clearTrackNotes(env, imei);
+    return;
+  }
+  await putJSON(env.TS_TRACKS, trackNotesKey(imei), next, {
+    expirationTtl: TRACK_NOTES_TTL_SECONDS,
+  });
+}

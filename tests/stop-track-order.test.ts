@@ -5,10 +5,14 @@ import { makeApp } from "../src/app.js";
 import { makeTestEnv } from "./helpers/env.js";
 import {
   handleStopTrack,
+  recordPostForOpenTrack,
+  writeLastStop,
+  readLastStop,
   readOpenSessionStart,
   readSessionStart,
   recordSessionStart,
 } from "../src/core/tracking.js";
+import { IDEMPOTENCY_TTL_SECONDS } from "../src/core/idempotency.js";
 import { readTrackNotes } from "../src/core/track-notes.js";
 import { sendReply } from "../src/adapters/outbound/garmin-ipc-inbound.js";
 import * as mapshareMod from "../src/adapters/location/mapshare.js";
@@ -429,5 +433,165 @@ describe("Stop window storage and cleanup (#342 review)", () => {
     await handleStopTrack(stop(T), env, "idem-342-cleanup");
     expect(failed).toBe(true);
     expect(sentReplies().filter((r) => /^Track posted: /.test(r))).toHaveLength(1);
+  });
+});
+
+describe("Stop and Start out of order: final batch (#342)", () => {
+  /** Run `hook` once, right after the Stop's window has been stored. */
+  function afterWindowStored(hook: () => Promise<void>): void {
+    const realPut = env.TS_IDEMPOTENCY.put;
+    let done = false;
+    vi.spyOn(env.TS_IDEMPOTENCY, "put").mockImplementation(async function (
+      this: unknown,
+      ...args: Parameters<KVNamespace["put"]>
+    ) {
+      await realPut.apply(env.TS_IDEMPOTENCY, args);
+      if (!done && String(args[0]).startsWith("track_window:")) {
+        done = true;
+        await hook();
+      }
+    } as never);
+  }
+
+  test("A: the stamp write fails and the Stop is refused; the tombstone still keeps the session closed", async () => {
+    fetchSpy.mockResolvedValue(EMPTY_KML);
+    await deliver([start(T0)]);
+    await deliver([start(T)]);
+    const realPut = env.TS_TRACKS.put;
+    vi.spyOn(env.TS_TRACKS, "put").mockImplementation(async function (
+      this: unknown,
+      ...args: Parameters<KVNamespace["put"]>
+    ) {
+      if (args[0] === `track_start:${IMEI}` && String(args[1]).includes("stoppedAt")) {
+        throw new Error("rate limited");
+      }
+      await realPut.apply(env.TS_TRACKS, args);
+    } as never);
+    await deliver([stop(T)]);
+    expect(logged("track_session_stop_stamp_failed")).toHaveLength(1);
+    expect(await readOpenSessionStart(env, IMEI)).toBeNull();
+    vi.mocked(sendReply).mockClear();
+    await deliver([note(T + 60_000, "late")]);
+    expect(sentReplies()[0]).toMatch(/No open track/);
+  });
+
+  test("B: equal-timestamp Start then Stop with no earlier session retires the Start silently", async () => {
+    await deliver([start(T)]);
+    await deliver([stop(T)]);
+    expect(sendReply).not.toHaveBeenCalled();
+    expect(publishSpy).not.toHaveBeenCalled();
+    expect(logged("track_stop_stale")).toHaveLength(1);
+    expect(await readOpenSessionStart(env, IMEI)).toBeNull();
+    await deliver([note(T + 60_000, "x")]);
+    expect(sentReplies()[0]).toMatch(/No open track/);
+  });
+
+  test("B: Stop with no record, then a same-timestamp Start: the Start is ignored", async () => {
+    await deliver([stop(T)]);
+    expect(sentReplies()[0]).toMatch(/no active session/);
+    await deliver([start(T)]);
+    expect(logged("track_session_start_ignored").at(-1)?.reason).toBe("same_as_stop");
+    expect(await readOpenSessionStart(env, IMEI)).toBeNull();
+  });
+
+  test("C: the stored window lives as long as the idempotency record", async () => {
+    await deliver([start(T0)]);
+    const realPut = env.TS_IDEMPOTENCY.put;
+    let ttl: number | undefined;
+    vi.spyOn(env.TS_IDEMPOTENCY, "put").mockImplementation(async function (
+      this: unknown,
+      ...args: Parameters<KVNamespace["put"]>
+    ) {
+      if (String(args[0]).startsWith("track_window:")) {
+        ttl = (args[2] as { expirationTtl?: number } | undefined)?.expirationTtl;
+      }
+      await realPut.apply(env.TS_IDEMPOTENCY, args);
+    } as never);
+    await deliver([stop(T)]);
+    expect(ttl).toBe(IDEMPOTENCY_TTL_SECONDS);
+  });
+
+  test("D: a retired stamped record lets a later Stop post the earlier outing, notes included", async () => {
+    await deliver([start(T0)]);
+    await deliver([note(T - 120_000, "old")]);
+    await deliver([start(T)]);
+    fetchSpy.mockResolvedValueOnce(EMPTY_KML);
+    await deliver([stop(T)]);
+    expect(sentReplies().at(-1)).toMatch(/no breadcrumbs/);
+    await deliver([stop(T + 300_000)]);
+    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T + 300_000);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    expect(narrativeSpy.mock.calls[0][0].notes?.map((n) => n.text)).toEqual(["old"]);
+  });
+
+  test("E: a failing window write does not stop the Stop", async () => {
+    await deliver([start(T0)]);
+    const realPut = env.TS_IDEMPOTENCY.put;
+    vi.spyOn(env.TS_IDEMPOTENCY, "put").mockImplementation(async function (
+      this: unknown,
+      ...args: Parameters<KVNamespace["put"]>
+    ) {
+      if (String(args[0]).startsWith("track_window:")) throw new Error("rate limited");
+      await realPut.apply(env.TS_IDEMPOTENCY, args);
+    } as never);
+    await deliver([stop(T)]);
+    expect(logged("track_window_store_failed")).toHaveLength(1);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("F: another outing's Stop does not delete a failed Stop's notes, and its retry still posts them", async () => {
+    await deliver([start(T0)]);
+    await deliver([note(T - 120_000, "old")]);
+    fetchSpy.mockRejectedValueOnce(new Error("mapshare down"));
+    await expect(handleStopTrack(stop(T), env, "idem-342-A")).rejects.toThrow();
+    await deliver([start(T + 15_000)]);
+    await deliver([note(T + 30_000, "new")]);
+    await deliver([stop(T + 600_000)]);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    await handleStopTrack(stop(T), env, "idem-342-A");
+    expect(publishSpy).toHaveBeenCalledTimes(2);
+    expect(narrativeSpy.mock.calls[1][0].notes?.map((n) => n.text)).toEqual(["old"]);
+  });
+
+  test("G: an older Stop never overwrites a newer tombstone", async () => {
+    await writeLastStop(env, IMEI, T + 1000, T0);
+    await writeLastStop(env, IMEI, T, T0);
+    expect((await readLastStop(env, IMEI))?.closedAt).toBe(T + 1000);
+  });
+
+  test("H: a Start landing mid-retire is not left pointing at the retired Start", async () => {
+    await deliver([start(T0)]);
+    await deliver([start(T)]);
+    afterWindowStored(async () => {
+      await recordSessionStart(env, IMEI, T + 15_000);
+    });
+    await deliver([stop(T)]);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
+    await deliver([stop(T + 5000)]);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("I: a !post in the new session keeps the earlier outing's notes and post links for its late Stop", async () => {
+    await deliver([start(T0)]);
+    await deliver([note(T - 120_000, "old")]);
+    await recordPostForOpenTrack(env, IMEI, {
+      id: "p-old",
+      sentAt: T - 60_000,
+      title: "Old post",
+      url: "https://x.test/old",
+    });
+    await deliver([start(T + 15_000)]);
+    await recordPostForOpenTrack(env, IMEI, {
+      id: "p-new",
+      sentAt: T + 30_000,
+      title: "New post",
+      url: "https://x.test/new",
+    });
+    await deliver([stop(T)]);
+    expect(narrativeSpy.mock.calls[0][0].notes?.map((n) => n.text)).toEqual(["old"]);
+    expect(publishSpy.mock.calls[0][0].posts).toEqual([
+      { title: "Old post", url: "https://x.test/old" },
+    ]);
   });
 });

@@ -1591,7 +1591,14 @@ describe("handleStopTrack — track notes (#300)", () => {
     expect(publishSpy.mock.calls[0][0].posts).toEqual([
       { title: "Sabrina Sunset", url: "https://x.test/a" },
     ]);
-    expect(await env.TS_TRACKS.get(KEY)).toBeNull();
+    // #342: the cleanup is scoped to the closed outing, so entries outside
+    // [startedAt, closedAt] (a later session's, an earlier outing's) stay.
+    const left = JSON.parse((await env.TS_TRACKS.get(KEY)) as string) as {
+      notes: { id: string }[];
+      posts: unknown[];
+    };
+    expect(left.notes.map((n) => n.id).sort()).toEqual(["late", "stale"]);
+    expect(left.posts).toEqual([]);
   });
 
   test("no store: narrative input carries empty notes and postTitles", async () => {

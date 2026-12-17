@@ -2,7 +2,7 @@ import type { Env } from "../env.js";
 import { getJSON, putJSON } from "../adapters/storage/kv.js";
 import type { GarminEvent, ProviderWatch } from "./types.js";
 import type { SamplingAssessment, TrackMetrics } from "./track-metrics.js";
-import { withCheckpoint, sha256Hex } from "./idempotency.js";
+import { withCheckpoint, sha256Hex, IDEMPOTENCY_TTL_SECONDS } from "./idempotency.js";
 import { fetchMapShareKml, parsePings } from "../adapters/location/mapshare.js";
 import { computeMetrics, samplingAssessment } from "./track-metrics.js";
 import { generateTrackNarrative } from "./narrative.js";
@@ -16,7 +16,7 @@ import { currentWeather } from "../adapters/location/weather.js";
 import { kmToMi, mToFt } from "./units.js";
 import {
   appendTrackPost,
-  clearTrackNotes,
+  clearTrackNotesBetween,
   readTrackNotes,
   selectSessionEntries,
   type TrackOuting,
@@ -62,7 +62,6 @@ interface LastStopRecord {
   startedAt: number;
 }
 const trackLastStopKey = (imei: string): string => `track_last_stop:${imei}`;
-const TRACK_WINDOW_TTL_SECONDS = 60 * 60 * 24 * 6;
 const trackWindowKey = (idemKey: string): string => `track_window:${idemKey}`;
 
 /** Read the last-stop tombstone, or null. */
@@ -80,6 +79,10 @@ export async function writeLastStop(
   closedAt: number,
   startedAt: number,
 ): Promise<void> {
+  // Never move the tombstone backwards: a late Stop for an older outing must
+  // not hide a newer Stop's timestamp.
+  const existing = await readLastStop(env, imei);
+  if (existing && existing.closedAt > closedAt) return;
   await putJSON(
     env.TS_TRACKS,
     trackLastStopKey(imei),
@@ -121,8 +124,9 @@ const trackEventsKey = (imei: string): string => `track_events:${imei}`;
  *   replaced is kept as `previousStartedAt`, so a Stop that arrives after this
  *   Start but carries an earlier timestamp can still close the earlier outing.
  *
- * Without compare-and-set the read and the write are two KV round trips, so a
- * one-round-trip gap remains; #153 is the durable fix.
+ * Without compare-and-set the read and the write are separate KV calls, and KV
+ * reads can be up to about 60 s stale, so these guards narrow the races but do
+ * not close them; #153 is the durable fix.
  */
 export async function recordSessionStart(
   env: Env,
@@ -168,8 +172,7 @@ export async function readSessionStart(env: Env, imei: string): Promise<TrackSta
  * null. `!note` uses this to tell whether a session is open (#300).
  */
 export async function readOpenSessionStart(env: Env, imei: string): Promise<number | null> {
-  const rec = await readSessionStart(env, imei);
-  return rec && rec.stoppedAt === undefined ? rec.startedAt : null;
+  return (await readOpenSession(env, imei))?.startedAt ?? null;
 }
 
 /**
@@ -186,6 +189,9 @@ export async function readOpenSession(
   const rec = await readSessionStart(env, imei);
   if (!rec || rec.stoppedAt !== undefined) return null;
   const lastStop = await readLastStop(env, imei);
+  // A Start with the last Stop's own timestamp is the spurious one: closed,
+  // even if the stamp write failed or the Start landed after the stamp read.
+  if (lastStop && lastStop.closedAt === rec.startedAt) return null;
   const floor = Math.min(
     rec.startedAt,
     rec.previousStartedAt ?? Infinity,
@@ -231,7 +237,8 @@ export async function recordPostForOpenTrack(
  * skips when it is gone or has a different `startedAt` (a new Start landed),
  * and returns false then. It returns true when it wrote, or when the record is
  * already stamped for this session (a retried Stop). Without compare-and-set a
- * one-round-trip gap remains between that read and the write; #153 is the
+ * gap remains between that read and the write (KV reads can be about 60 s stale,
+ * so the guard narrows the race, not closes it); #153 is the
  * durable fix.
  */
 export async function markSessionStopped(
@@ -269,7 +276,7 @@ export async function clearSessionStart(env: Env, imei: string): Promise<void> {
  * After a Stop closed the PREVIOUS outing while a newer session is open
  * (#342), drop `previousStartedAt` so a second stale Stop cannot post the
  * earlier outing twice. Rewrites the record (24h TTL restarts) only when it
- * still holds `currentStartedAt`. Same one-round-trip gap as the other guarded
+ * still holds `currentStartedAt`. Same KV-staleness gap (up to about 60 s) as the other guarded
  * writes; #153 is the durable fix.
  */
 export async function dropPreviousStart(
@@ -299,12 +306,11 @@ type StopWindow =
       retireCurrent: boolean;
       currentStartedAt: number;
     }
-  | { kind: "stale"; currentStartedAt: number };
+  | { kind: "stale"; currentStartedAt: number; retire?: boolean };
 
 /**
  * The Stop's window, resolved once and stored under its own key (#342):
- * `track_window:<idemKey>` in TS_IDEMPOTENCY, 6 days, outliving Garmin's 5-day
- * retries. It is a separate key because the `idem:<key>` record is seeded by
+ * `track_window:<idemKey>` in TS_IDEMPOTENCY, with the idem record's own TTL. It is a separate key because the `idem:<key>` record is seeded by
  * the webhook milliseconds earlier, and KV allows about one write per second
  * per key (#259). A retry, even after a Start landed in between, reuses it.
  */
@@ -317,9 +323,20 @@ async function readOrResolveStopWindow(
   const stored = await getJSON<StopWindow>(env.TS_IDEMPOTENCY, trackWindowKey(idemKey));
   if (stored) return stored;
   const window = await resolveStopWindow(env, imei, idemKey, closedAt);
-  await putJSON(env.TS_IDEMPOTENCY, trackWindowKey(idemKey), window, {
-    expirationTtl: TRACK_WINDOW_TTL_SECONDS,
-  });
+  try {
+    await putJSON(env.TS_IDEMPOTENCY, trackWindowKey(idemKey), window, {
+      expirationTtl: IDEMPOTENCY_TTL_SECONDS,
+    });
+  } catch (err) {
+    // Without the stored window a retry re-resolves against the current record.
+    log({
+      event: "track_window_store_failed",
+      level: "warn",
+      imei,
+      idemKey,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
   return window;
 }
 
@@ -332,8 +349,13 @@ async function resolveStopWindow(
 ): Promise<StopWindow> {
   const rec = await readSessionStart(env, imei);
   if (!rec) return { kind: "none" };
-  if (closedAt > rec.startedAt) return { kind: "current", startedAt: rec.startedAt };
   const prev = rec.previousStartedAt;
+  // A retired spurious Start (stamped `{T, stoppedAt: T, previousStartedAt}`)
+  // still points at the outing it replaced: a later Stop closes that outing.
+  const retiredStamp = rec.stoppedAt === rec.startedAt;
+  if (!(retiredStamp && prev !== undefined && prev < closedAt)) {
+    if (closedAt > rec.startedAt) return { kind: "current", startedAt: rec.startedAt };
+  }
   if (prev !== undefined && prev < closedAt) {
     log({
       event: "track_stop_closes_previous",
@@ -351,6 +373,8 @@ async function resolveStopWindow(
       currentStartedAt: rec.startedAt,
     };
   }
+  // Same timestamp and no earlier outing to close: this Stop retires that Start.
+  const retire = closedAt === rec.startedAt;
   log({
     event: "track_stop_stale",
     level: "warn",
@@ -358,8 +382,9 @@ async function resolveStopWindow(
     idemKey,
     closedAt,
     currentStartedAt: rec.startedAt,
+    ...(retire ? { reason: "equal_timestamp_retired" } : {}),
   });
-  return { kind: "stale", currentStartedAt: rec.startedAt };
+  return { kind: "stale", currentStartedAt: rec.startedAt, retire };
 }
 
 /**
@@ -585,7 +610,7 @@ export async function handleStopTrack(
     // The window decides which session this Stop closes; everything below
     // (MapShare window, notes, stamp, clears) acts on that session only.
     const window = await readOrResolveStopWindow(env, event.imei, idemKey, closedAt);
-    if (window.kind === "stale") {
+    if (window.kind === "stale" && !window.retire) {
       // A Stop that predates the open session and has no earlier session to
       // close: say nothing and touch nothing. The new session stays open.
       return { skipped: "stale_stop" };
@@ -605,17 +630,30 @@ export async function handleStopTrack(
       rec.startedAt === closedAt &&
       rec.previousStartedAt === window.startedAt;
     let stampStartedAt: number | null = null;
-    if (window.kind === "previous" && window.retireCurrent) {
+    if (window.kind === "stale") {
+      // Same timestamp, no earlier outing: retire that Start (stamp, tombstone)
+      // and say nothing.
+      stampStartedAt = window.currentStartedAt;
+    } else if (window.kind === "previous" && window.retireCurrent) {
       stampStartedAt = window.currentStartedAt;
     } else if (window.kind === "current") {
       const rec = await readSessionStart(env, event.imei);
       stampStartedAt = isRetired(rec) ? closedAt : window.startedAt;
     }
-    if (window.kind === "current" || window.kind === "previous") {
+    {
       // Written before any clear so a same-timestamp Start that arrives after
       // this Stop finished can still see it (recordSessionStart). Best-effort.
       try {
-        await writeLastStop(env, event.imei, closedAt, window.startedAt);
+        await writeLastStop(
+          env,
+          event.imei,
+          closedAt,
+          window.kind === "current" || window.kind === "previous"
+            ? window.startedAt
+            : window.kind === "stale"
+              ? window.currentStartedAt
+              : closedAt,
+        );
       } catch (err) {
         log({
           event: "track_last_stop_write_failed",
@@ -654,6 +692,7 @@ export async function handleStopTrack(
         });
       }
     }
+    if (window.kind === "stale") return { skipped: "stale_stop" };
     // Read the device's last-known tracking interval (#201). Surfaced in
     // refusal SMS branches as a paren-tag when known — when the device has
     // autonomously bumped to a long interval (e.g. 14400s = 4h after
@@ -966,7 +1005,8 @@ export async function handleStopTrack(
     // Clear only the session this Stop closed (#342). A Start for the next
     // outing may have landed while the handler ran; re-read before each
     // destructive step and leave a changed record alone. KV has no
-    // compare-and-set, so a one-round-trip gap remains; #153 is the durable fix.
+    // compare-and-set and KV reads can be about 60 s stale, so the guards narrow the
+    // races but do not close them; #153 is the durable fix.
     //
     // current / retired-current: clear the start marker so the next Stop Track
     // without a fresh mc 10 refuses with "no active session", and drop the
@@ -995,7 +1035,7 @@ export async function handleStopTrack(
         if (mine) {
           await clearSessionStart(env, event.imei);
           try {
-            await clearTrackNotes(env, event.imei);
+            await clearTrackNotesBetween(env, event.imei, window.startedAt, closedAt);
           } catch (err) {
             log({
               event: "track_notes_clear_failed",
@@ -1016,7 +1056,9 @@ export async function handleStopTrack(
           });
           // A newer session replaced this one and remembers it as `previous`:
           // forget the pointer so a later stale Stop cannot post it again.
-          if (rec && rec.previousStartedAt === window.startedAt) {
+          const pointsAtClosed =
+            window.kind === "previous" ? window.currentStartedAt : window.startedAt;
+          if (rec && rec.previousStartedAt === pointsAtClosed) {
             await dropPreviousStart(env, event.imei, rec.startedAt);
           }
         }

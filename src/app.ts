@@ -355,6 +355,8 @@ async function handleEvent(
   if (event.messageCode === 3 && /^!call(?:\s|$)/i.test((event.freeText ?? "").trim())) {
     const command = parseCommand(event.freeText ?? "");
     if (env.CALL_ENABLED !== "true" || command?.type !== "call") {
+      // Tombstone first, so a failed send still blocks a later admission (#340).
+      await markCompleted(env, key);
       await sendPagesWithCheckpoint(
         env,
         key,
@@ -367,6 +369,10 @@ async function handleEvent(
           env,
         }),
       );
+      return;
+    }
+    if (await readRecord(env, key)) {
+      log({ event: "call_replay_skipped", key });
       return;
     }
     try {

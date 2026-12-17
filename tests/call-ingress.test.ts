@@ -103,3 +103,43 @@ it("still logs ordinary command text", async () => {
   );
   expect(JSON.stringify(log.mock.calls)).toContain("!post hello");
 });
+it("does not admit a call refused while disabled when redelivered after enabling", async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({ accepted: true }));
+  const env = makeTestEnv({ CALL_ENABLED: "false" });
+  const body = structuredClone(fixture);
+  body.Events[0].freeText = "!call 2025550123 PRIVATE_NOTE";
+  const post = () =>
+    makeApp().request(
+      "/garmin/ipc",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-outbound-auth-token": env.GARMIN_INBOUND_TOKEN,
+        },
+        body: JSON.stringify(body),
+      },
+      env as Env,
+    );
+  await post();
+  Object.assign(env, callBindings(), {
+    CALL_ENABLED: "true",
+    TS_CALL_AUDIO: {} as R2Bucket,
+    TS_CALLS: {
+      idFromName: () => ({}),
+      get: () => ({ fetch }),
+    } as unknown as DurableObjectNamespace,
+  });
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const res = await post();
+  expect(res.status).toBe(200);
+  expect(fetch).not.toHaveBeenCalled();
+  const lines = log.mock.calls.map((c) => String(c[0]));
+  const skipped = lines.filter((l) => l.includes("call_replay_skipped"));
+  expect(skipped).toHaveLength(1);
+  expect(Object.keys(JSON.parse(skipped[0]!)).sort()).toEqual(
+    ["event", "key", "level", "ts"].filter((k) => k in JSON.parse(skipped[0]!)),
+  );
+  expect(JSON.stringify(log.mock.calls)).not.toContain("PRIVATE_NOTE");
+  expect(JSON.stringify(log.mock.calls)).not.toContain("2025550123");
+});

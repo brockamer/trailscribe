@@ -1,6 +1,9 @@
 import type { CallRecord } from "./types.js";
 
-/** How long to wait after a dial before the first status check. */
+/**
+ * How long to wait after a dial before the first status check: ring Timeout 60 s plus
+ * TimeLimit 250 s plus 60 s margin.
+ */
 export const MONITOR_AFTER_DIAL_MS = 370000;
 
 export type CreateResult = { sid: string } | { rejected: number } | { ambiguous: true };

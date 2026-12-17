@@ -164,6 +164,12 @@ it.each([302, 404, 429, 500])("create HTTP %i stays ambiguous", async (status) =
   expect(e).not.toBeInstanceOf(TwilioRejected);
   expect(e.message).toMatch(/^Twilio/);
 });
+it.each([400, 401, 403])("a status fetch %i is not a create rejection", async (status) => {
+  vi.stubGlobal("fetch", async () => new Response("x", { status }));
+  const e = await readCall("CA" + "1".repeat(32), config()).catch((x) => x);
+  expect(e).toBeInstanceOf(Error);
+  expect(e).not.toBeInstanceOf(TwilioRejected);
+});
 it("a 401 on lookup is not a create rejection", async () => {
   vi.stubGlobal("fetch", async () => new Response("x", { status: 401 }));
   const e = await lookupDestination("2025550124", config()).catch((x) => x);

@@ -190,7 +190,9 @@ it("a rejected Twilio create (400) ends as not placed and frees the slot", async
   expect(r?.failedStep).toBe("dial");
   expect(r?.reason).toBe("No call placed: the phone provider refused the call. No retry.");
   const line = lines.find((l) => l.includes("call_create_rejected"))!;
-  expect(JSON.parse(line)).toMatchObject({ event: "call_create_rejected", status: 400 });
+  const logged = JSON.parse(line);
+  expect(Object.keys(logged).sort()).toEqual(["event", "key", "level", "status"]);
+  expect(logged).toMatchObject({ event: "call_create_rejected", status: 400 });
   expect(line).not.toMatch(/PRIVATE/);
   fetchMock.assertNoPendingInterceptors();
 });
@@ -638,4 +640,53 @@ it("finishes a preflight failure as not placed", async () => {
   await runInDurableObject(s, async (_i, state) => {
     expect(await state.storage.get("active")).toBeUndefined();
   });
+});
+
+async function expiredPreDial(
+  extra: Partial<CallRecord>,
+): Promise<{ r: CallRecord | undefined; lines: string[] }> {
+  const s = stub();
+  await seed(s, { ...record(), step: "audio", deadline: Date.now() - 1000, ...extra });
+  const lines: string[] = [];
+  const orig = console.log;
+  console.log = (m: unknown) => void lines.push(String(m));
+  try {
+    await runInDurableObject(s, async (instance) => {
+      await (instance as CallCoordinator).alarm();
+    });
+  } finally {
+    console.log = orig;
+  }
+  return { r: await read(s), lines };
+}
+it("downgrade: a stored sid turns a pre-dial outcome into unknown", async () => {
+  const { r, lines } = await expiredPreDial({
+    stage: "dial_submitted",
+    sid: "CA" + "1".repeat(32),
+  });
+  expect(r?.outcome).toBe("unknown");
+  expect(r?.reason).toBeUndefined();
+  const line = lines.find((l) => l.includes("call_outcome_downgraded"))!;
+  const logged = JSON.parse(line);
+  expect(Object.keys(logged).sort()).toEqual(["event", "from", "key", "level", "stage"]);
+  expect(logged).toMatchObject({ level: "warn", from: "preparation_uncertain" });
+  expect(logged.stage).toBe("dial_submitted");
+});
+it("downgrade: a stored sid alone (stage audio_ready) becomes unknown", async () => {
+  const { r } = await expiredPreDial({ stage: "audio_ready", sid: "CA" + "1".repeat(32) });
+  expect(r?.outcome).toBe("unknown");
+});
+it("downgrade: stage active without a sid becomes unknown", async () => {
+  const { r } = await expiredPreDial({ stage: "active" });
+  expect(r?.outcome).toBe("unknown");
+  expect(r?.reason).toBeUndefined();
+});
+it("downgrade: stage dial_submitted without the rejection flag becomes unknown", async () => {
+  const { r } = await expiredPreDial({ stage: "dial_submitted" });
+  expect(r?.outcome).toBe("unknown");
+});
+it("downgrade control: stage audio_ready keeps a pre-dial outcome", async () => {
+  const { r, lines } = await expiredPreDial({ stage: "audio_ready" });
+  expect(r?.outcome).toBe("preparation_uncertain");
+  expect(lines.some((l) => l.includes("call_outcome_downgraded"))).toBe(false);
 });

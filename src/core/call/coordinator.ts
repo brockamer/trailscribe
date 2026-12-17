@@ -33,7 +33,6 @@ const requestSchema = z.object({
 // Twilio TimeLimit is 250 s and machine detection can take 60 s: 1 + 2*80 + 60 = 221,
 // leaving ~29 s for media fetch so the <Redirect> to `finished` still runs.
 const MAX_LOOPED_AUDIO_SECONDS = 80;
-// First status check after dialing: ring Timeout 60 s + TimeLimit 250 s + 60 s margin.
 /** How long a served audio link stays valid after the request arrived. */
 const MEDIA_TTL_MS = 900000;
 /** Time the call itself needs the media: 60 s ring, 59 s detection, pause and fetch. */
@@ -169,14 +168,35 @@ export class CallCoordinator {
     reason?: string,
     terminalStatus?: string,
     failedStep?: CallRecord["failedStep"],
+    options: { createRejected?: boolean } = {},
   ): Promise<void> {
     await this.state.storage.transaction(async (tx) => {
       const r = await tx.get<CallRecord>("call:" + key);
       if (!r || r.stage === "terminal") return;
+      const preDial = outcome === "not_placed" || outcome === "preparation_uncertain";
+      const dialMayHaveHappened =
+        !!r.sid ||
+        r.stage === "active" ||
+        (r.stage === "dial_submitted" && !(options.createRejected && !r.sid));
+      const downgrade = !terminalStatus && preDial && dialMayHaveHappened;
+      if (downgrade)
+        console.log(
+          JSON.stringify({
+            event: "call_outcome_downgraded",
+            level: "warn",
+            key,
+            from: outcome,
+            stage: r.stage,
+          }),
+        );
       r.stage = "terminal";
       r.step = "done";
-      r.outcome = terminalStatus ? this.outcome(r, terminalStatus) : outcome;
-      r.reason = reason;
+      r.outcome = terminalStatus
+        ? this.outcome(r, terminalStatus)
+        : downgrade
+          ? "unknown"
+          : outcome;
+      r.reason = downgrade ? undefined : reason;
       if (failedStep) r.failedStep = failedStep;
       r.terminalAt = Date.now();
       r.token = undefined;
@@ -421,6 +441,7 @@ export class CallCoordinator {
       }
       let rejectedStatus: number | undefined;
       await this.change(r.key, (current) => {
+        rejectedStatus = undefined;
         const d = applyCreateResult(current, result, Date.now());
         if (d.action === "reject") rejectedStatus = d.status;
       });
@@ -439,6 +460,7 @@ export class CallCoordinator {
           "No call placed: the phone provider refused the call. No retry.",
           undefined,
           "dial",
+          { createRejected: true },
         );
         return;
       }

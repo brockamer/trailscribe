@@ -1,6 +1,6 @@
 # Track resume and tiny trips — design (#343)
 
-**Status:** operator decisions Q375 A, Q376 A and Q377 A (desk, 2026-12-17T04:10Z), relayed by the foreman. Design approved with one change by Q378 B (desk, 2026-12-17T12:06Z): the note and post-link caps rise to 24 each. Q4 (stops line) is the foreman's call from the operator's record: it moves to #344. Approval of this document is the last design step before an implementation issue is filed.
+**Status:** operator decisions Q375 A, Q376 A and Q377 A (desk, 2026-12-17T04:10Z), relayed by the foreman. Design approved with one change by Q378 B (desk, 2026-12-17T12:06Z): the note and post-link caps rise to 24 each. Q4 (stops line) is the foreman's call from the operator's record: it moves to #344.
 
 ## Intent
 
@@ -106,7 +106,7 @@ With resume in place, a tiny trip that a car restart caused can no longer happen
 
 `readOpenSession` returns `startedAt` and a prune floor. With resume, `startedAt` is the outing's first start, so notes from every leg are inside the window. The floor becomes `min(startedAt, track_last_stop.startedAt)`; the `previousStartedAt` term goes away with the field.
 
-`track_notes:<imei>` expires 24 h after its last write (`TRACK_NOTES_TTL_SECONDS`), and a Start does not write it. On an overnight outing, the day-1 notes would expire before the day-2 Stop. **A resume re-puts `track_notes:<imei>` with a fresh 24 h TTL when the key exists**, so the notes live as long as the outing record. That is a best-effort write: a failure is logged and never blocks the Start. The caps now cover the whole outing, not one leg, so they rise from 12 to **24 notes and 24 post links per outing** (operator Q378 B, 2026-12-17: "raise the limits for long outings"; `TRACK_NOTES_MAX` and `TRACK_POSTS_MAX` in `src/core/track-notes.ts`). Each note is still cut to 160 characters. At most 12 more notes add about 1,920 characters (roughly 500 input tokens) to the track narrative prompt, about $0.002 at the current Opus 5.5 rate (§6 text path: $0.05 target). The output `max_tokens` (3000) does not change, because the narrative retells the notes in its own words and does not list them.
+`track_notes:<imei>` expires 24 h after its last write (`TRACK_NOTES_TTL_SECONDS`), and a Start does not write it. On an overnight outing, the day-1 notes would expire before the day-2 Stop. **A resume re-puts `track_notes:<imei>` with a fresh 24 h TTL when the key exists**, so the notes live as long as the outing record. That is a best-effort write: a failure is logged and never blocks the Start. The caps now cover the whole outing, not one leg, so they rise from 12 to **24 notes and 24 post links per outing** (operator Q378 B, 2026-12-17: "raise the limits for long outings"; `TRACK_NOTES_MAX` and `TRACK_POSTS_MAX` in `src/core/track-notes.ts`). Each note and each post title is still cut to 160 characters. In the worst case, 12 more notes and 12 more post titles add about 3,840 characters (roughly 1,000 input tokens) to the track narrative prompt, about $0.004 at the current Opus 5.5 rate (§6 text path: $0.05 target). The output `max_tokens` (3000) does not change, because the narrative retells the notes in its own words and does not list them.
 
 ### Migration from `previousStartedAt`
 
@@ -159,6 +159,8 @@ This design PR adds §8 **D18** (resume and tiny trips). The implementation PR, 
 - **A long-window staging pull and a KML size guard** before prod.
 
 ## Left to the builder
+
+- Update every place that still says 12 for the caps: `docs/field-commands.md` (the `!note` section), the "each list capped at 12" docstring above `selectSessionEntries` in `src/core/track-notes.ts`, and the cap tests in `tests/track-notes.test.ts` and `tests/note-command.test.ts`.
 
 - Function and type names, and whether `legStarts` lives in the record or beside it.
 - How to keep or convert the `previous` path for old records during the 24 h migration.

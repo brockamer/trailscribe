@@ -904,3 +904,33 @@ it("a failed script cost write keeps the original script failure outcome", async
   expect(after?.failedStep).toBe("script");
   expect(lines.some((l) => l.includes("call_script_cost_write_failed"))).toBe(true);
 });
+it("a 402 from the script request ends as not placed at the script step", async () => {
+  const s = stub();
+  const r = {
+    ...record(),
+    claimed: false,
+    stage: "preparing_script" as const,
+    step: "script" as const,
+  };
+  await seed(s, r);
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  fetchMock
+    .get("https://llm.test")
+    .intercept({ path: "/chat/completions", method: "POST" })
+    .reply(402, "no credit");
+  await runInDurableObject(s, async (instance) => {
+    Object.assign((instance as unknown as { env: Env }).env, {
+      LLM_BASE_URL: "https://llm.test",
+      LLM_API_KEY: "x",
+      LLM_MODEL: "m",
+      LLM_PROVIDER_HEADERS_JSON: "",
+    });
+    await (instance as CallCoordinator).alarm();
+    await (instance as CallCoordinator).alarm();
+  });
+  const after = await read(s);
+  expect(after?.outcome).toBe("not_placed");
+  expect(after?.failedStep).toBe("script");
+  fetchMock.assertNoPendingInterceptors();
+});

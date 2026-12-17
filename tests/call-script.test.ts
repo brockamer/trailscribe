@@ -186,3 +186,30 @@ it("isValidUsage rejects malformed usage blocks", () => {
   expect(isValidUsage({ prompt_tokens: "1", completion_tokens: 1, total_tokens: 2 })).toBe(false);
   expect(isValidUsage(undefined)).toBe(false);
 });
+const watchCfg = () => parseCallConfig(callBindings())!;
+it("reports a 402 to the credit watch as an openrouter credit error", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("no credit", { status: 402 })));
+  const watch = { creditError: vi.fn(), success: vi.fn() };
+  await expect(
+    generateCallScript("hi", watchCfg(), makeEnv(), new AbortController().signal, watch),
+  ).rejects.toBeInstanceOf(CallScriptError);
+  expect(watch.creditError).toHaveBeenCalledTimes(1);
+  expect(watch.creditError.mock.calls[0][0]).toBe("openrouter");
+  expect(watch.creditError.mock.calls[0][1]).toMatchObject({ name: "LLMError", status: 402 });
+  expect(watch.success).not.toHaveBeenCalled();
+});
+it("reports a 200 to the credit watch as success", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(
+      Response.json({
+        choices: [{ message: { content: JSON.stringify({ text: "ok" }) }, finish_reason: "stop" }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      }),
+    ),
+  );
+  const watch = { creditError: vi.fn(), success: vi.fn() };
+  await generateCallScript("hi", watchCfg(), makeEnv(), new AbortController().signal, watch);
+  expect(watch.success).toHaveBeenCalledWith("openrouter");
+  expect(watch.creditError).not.toHaveBeenCalled();
+});

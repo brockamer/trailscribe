@@ -3,6 +3,7 @@ import type { Env } from "../../env.js";
 import { CallScriptError } from "./errors.js";
 import type { CallConfig } from "./config.js";
 import type { UsageCost } from "./types.js";
+import type { ProviderWatch } from "../types.js";
 import {
   chatCompletion,
   type ChatCompletionRequest,
@@ -56,6 +57,7 @@ export async function generateCallScript(
   c: CallConfig,
   env: Env,
   signal: AbortSignal,
+  watch?: ProviderWatch,
 ): Promise<{ text: string; usage: ChatCompletionResponse["usage"] }> {
   let usage: ChatCompletionResponse["usage"] | undefined;
   try {
@@ -65,6 +67,7 @@ export async function generateCallScript(
       label: "call",
       retryPolicy: "none",
       signal,
+      watch,
     });
     usage = r.usage;
     const finish = r.choices[0]?.finish_reason;

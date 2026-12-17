@@ -20,6 +20,8 @@ import {
 } from "../../adapters/telephony/twilio.js";
 import { inspectSubscription, synthesizeOnce } from "../../adapters/ai/elevenlabs.js";
 import { buildReply } from "../reply.js";
+import { settleWithin } from "./settle.js";
+import { makeProviderWatch } from "../credit-alerts.js";
 import { sendReply } from "../../adapters/outbound/garmin-ipc-inbound.js";
 import { BUDGET_REJECTION_MESSAGE, checkBudget } from "../budget.js";
 import { appendCostSuffix } from "../../env.js";
@@ -356,26 +358,41 @@ export class CallCoordinator {
       await this.schedule();
     } else if (r.step === "script") {
       let script: Awaited<ReturnType<typeof generateCallScript>>;
+      // A Durable Object has no request waitUntil: collect the alert work and settle it here.
+      const pending: Promise<unknown>[] = [];
+      const watch = makeProviderWatch(this.env, (p) => pending.push(p));
       try {
-        script = await generateCallScript(r.note, c, this.env, signal);
-      } catch (e) {
-        // A response was billed even though its content failed validation: record the spend
-        // before the record reaches terminal so accounting can release the reservation.
-        const usage = e instanceof CallScriptError ? e.usage : undefined;
-        // Deliberately no generation/deadline guard: billed usage must never be dropped.
-        if (isValidUsage(usage)) {
-          try {
-            await this.change(r.key, (current) => {
-              if (current.stage !== "terminal") current.costs.script = scriptCost(usage, c.rates);
-            });
-          } catch {
-            // Keep the original script error; a storage fault must not change the outcome.
-            console.warn(
-              JSON.stringify({ event: "call_script_cost_write_failed", level: "warn", key: r.key }),
-            );
+        try {
+          script = await generateCallScript(r.note, c, this.env, signal, watch);
+        } catch (e) {
+          // A response was billed even though its content failed validation: record the spend
+          // before the record reaches terminal so accounting can release the reservation.
+          const usage = e instanceof CallScriptError ? e.usage : undefined;
+          // Deliberately no generation/deadline guard: billed usage must never be dropped.
+          if (isValidUsage(usage)) {
+            try {
+              await this.change(r.key, (current) => {
+                if (current.stage !== "terminal") current.costs.script = scriptCost(usage, c.rates);
+              });
+            } catch {
+              // Keep the original script error; a storage fault must not change the outcome.
+              console.warn(
+                JSON.stringify({
+                  event: "call_script_cost_write_failed",
+                  level: "warn",
+                  key: r.key,
+                }),
+              );
+            }
           }
+          throw e;
         }
-        throw e;
+      } finally {
+        await settleWithin(pending, 10_000, () =>
+          console.warn(
+            JSON.stringify({ event: "call_credit_alert_wait_timeout", level: "warn", key: r.key }),
+          ),
+        );
       }
       await this.advance(r, (current) => {
         current.script = script.text;

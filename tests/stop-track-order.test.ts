@@ -524,6 +524,31 @@ describe("Stop and Start out of order: final batch (#342)", () => {
     expect(narrativeSpy.mock.calls[0][0].notes?.map((n) => n.text)).toEqual(["old"]);
   });
 
+  test("D: after the earlier outing posts, the retired start is gone and a third Stop posts nothing", async () => {
+    await deliver([start(T0)]);
+    await deliver([note(T - 120_000, "old")]);
+    await deliver([start(T)]);
+    fetchSpy.mockResolvedValueOnce(EMPTY_KML);
+    await deliver([stop(T)]);
+    await deliver([stop(T + 300_000)]);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    expect(await readSessionStart(env, IMEI)).toBeNull();
+    expect((await readTrackNotes(env, IMEI)).notes).toEqual([]);
+
+    await deliver([stop(T + 600_000)]);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    expect(sentReplies().at(-1)).toMatch(/no active session/);
+  });
+
+  test("B: a start retired by an equal-timestamp Stop is not posted by a later lone Stop", async () => {
+    await deliver([start(T)]);
+    await deliver([stop(T)]);
+    await deliver([stop(T + 600_000)]);
+    expect(publishSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(sentReplies().at(-1)).toMatch(/no active session/);
+  });
+
   test("E: a failing window write does not stop the Stop", async () => {
     await deliver([start(T0)]);
     const realPut = env.TS_IDEMPOTENCY.put;

@@ -353,6 +353,9 @@ async function resolveStopWindow(
   // A retired spurious Start (stamped `{T, stoppedAt: T, previousStartedAt}`)
   // still points at the outing it replaced: a later Stop closes that outing.
   const retiredStamp = rec.stoppedAt === rec.startedAt;
+  // A retired Start with no earlier outing is no session at all: a later lone
+  // Stop gets "no active session", as if the Start had never been recorded.
+  if (retiredStamp && prev === undefined && closedAt > rec.startedAt) return { kind: "none" };
   if (!(retiredStamp && prev !== undefined && prev < closedAt)) {
     if (closedAt > rec.startedAt) return { kind: "current", startedAt: rec.startedAt };
   }
@@ -369,7 +372,9 @@ async function resolveStopWindow(
     return {
       kind: "previous",
       startedAt: prev,
-      retireCurrent: closedAt === rec.startedAt,
+      // A retired start is cleared once its earlier outing posts, so a later
+      // Stop cannot post it as a session of its own.
+      retireCurrent: closedAt === rec.startedAt || retiredStamp,
       currentStartedAt: rec.startedAt,
     };
   }
@@ -1009,8 +1014,8 @@ export async function handleStopTrack(
     // races but do not close them; #153 is the durable fix.
     //
     // current / retired-current: clear the start marker so the next Stop Track
-    // without a fresh mc 10 refuses with "no active session", and drop the
-    // notes. previous (real new outing open): keep the new session and its
+    // without a fresh mc 10 refuses with "no active session", and remove the
+    // notes and post links inside the closed window. previous (real new outing open): keep the new session and its
     // notes, and only forget `previousStartedAt` so a second stale Stop cannot
     // post this outing twice.
     // Best-effort throughout (#342): the success reply is already sent, so a

@@ -6,7 +6,12 @@ import type { CallRecord, CallRequest, CallTotals, CallOutcome } from "./types.j
 import { admissionRefusal, estimateCallMicroUsd } from "./policy.js";
 import { callScriptRequest, generateCallScript } from "./script.js";
 import { normalizeUlaw, ulawToWav } from "./audio.js";
-import { lookupDestination, createCallOnce, readCall } from "../../adapters/telephony/twilio.js";
+import {
+  lookupDestination,
+  createCallOnce,
+  readCall,
+  TwilioRejected,
+} from "../../adapters/telephony/twilio.js";
 import { inspectSubscription, synthesizeOnce } from "../../adapters/ai/elevenlabs.js";
 import { buildReply } from "../reply.js";
 import { sendReply } from "../../adapters/outbound/garmin-ipc-inbound.js";
@@ -15,6 +20,7 @@ import { appendCostSuffix } from "../../env.js";
 import { monthlyTotals } from "../ledger.js";
 import { CallNotPlaced } from "./errors.js";
 import { formatCallOutcome, classifyStepError } from "./outcome.js";
+import { applyCreateResult, MONITOR_AFTER_DIAL_MS, type CreateResult } from "./create-result.js";
 import { usageTotals, blankCallTotals as blank } from "./accounting.js";
 const requestSchema = z.object({
   key: z.string().regex(/^[a-f0-9]{64}$/),
@@ -28,7 +34,6 @@ const requestSchema = z.object({
 // leaving ~29 s for media fetch so the <Redirect> to `finished` still runs.
 const MAX_LOOPED_AUDIO_SECONDS = 80;
 // First status check after dialing: ring Timeout 60 s + TimeLimit 250 s + 60 s margin.
-const MONITOR_AFTER_DIAL_MS = 370000;
 /** How long a served audio link stays valid after the request arrived. */
 const MEDIA_TTL_MS = 900000;
 /** Time the call itself needs the media: 60 s ring, 59 s detection, pause and fetch. */
@@ -399,6 +404,7 @@ export class CallCoordinator {
       if (!mayDial) return;
       const base = c.CALL_PUBLIC_ORIGIN.replace(/\/$/, "");
       const query = `?key=${r.key}&token=${r.token}`;
+      let result: CreateResult;
       try {
         const created = await createCallOnce(
           {
@@ -409,22 +415,32 @@ export class CallCoordinator {
           c,
           signal,
         );
-        await this.change(r.key, (current) => {
-          if (current.stage === "terminal") return;
-          if (current.sid && current.sid !== created.sid) return;
-          current.sid = created.sid;
-          current.stage = "active";
-          current.step = "monitor";
-          current.deadline = Date.now() + MONITOR_AFTER_DIAL_MS;
-          current.claimed = true;
-        });
-      } catch {
-        await this.change(r.key, (current) => {
-          if (current.stage !== "terminal") {
-            current.step = "monitor";
-            current.deadline = Date.now() + MONITOR_AFTER_DIAL_MS;
-          }
-        });
+        result = { sid: created.sid };
+      } catch (e) {
+        result = e instanceof TwilioRejected ? { rejected: e.status } : { ambiguous: true };
+      }
+      let rejectedStatus: number | undefined;
+      await this.change(r.key, (current) => {
+        const d = applyCreateResult(current, result, Date.now());
+        if (d.action === "reject") rejectedStatus = d.status;
+      });
+      if (rejectedStatus !== undefined) {
+        console.log(
+          JSON.stringify({
+            event: "call_create_rejected",
+            level: "warn",
+            key: r.key,
+            status: rejectedStatus,
+          }),
+        );
+        await this.finish(
+          r.key,
+          "not_placed",
+          "No call placed: the phone provider refused the call. No retry.",
+          undefined,
+          "dial",
+        );
+        return;
       }
       await this.schedule(Date.now() + MONITOR_AFTER_DIAL_MS);
     }

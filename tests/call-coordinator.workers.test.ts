@@ -165,6 +165,53 @@ it("does not retry an ambiguous create request on a repeated alarm", async () =>
   expect((await read(s))?.sid).toBeUndefined();
   fetchMock.assertNoPendingInterceptors();
 });
+it("a rejected Twilio create (400) ends as not placed and frees the slot", async () => {
+  const s = stub();
+  await seed(s, { ...record(), claimed: false, stage: "audio_ready" });
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  fetchMock
+    .get("https://api.twilio.com")
+    .intercept({ path: "/2010-04-01/Accounts/AC" + "0".repeat(32) + "/Calls.json", method: "POST" })
+    .reply(400, "PRIVATE-BODY");
+  const lines: string[] = [];
+  const orig = console.log;
+  console.log = (m: unknown) => void lines.push(String(m));
+  try {
+    await runInDurableObject(s, async (instance, state) => {
+      await (instance as CallCoordinator).alarm();
+      expect(await state.storage.get("active")).toBeUndefined();
+    });
+  } finally {
+    console.log = orig;
+  }
+  const r = await read(s);
+  expect(r?.outcome).toBe("not_placed");
+  expect(r?.failedStep).toBe("dial");
+  expect(r?.reason).toBe("No call placed: the phone provider refused the call. No retry.");
+  const line = lines.find((l) => l.includes("call_create_rejected"))!;
+  expect(JSON.parse(line)).toMatchObject({ event: "call_create_rejected", status: 400 });
+  expect(line).not.toMatch(/PRIVATE/);
+  fetchMock.assertNoPendingInterceptors();
+});
+it("a 503 Twilio create is not rejected and stays ambiguous at the monitor step", async () => {
+  const s = stub();
+  await seed(s, { ...record(), claimed: false, stage: "audio_ready" });
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  fetchMock
+    .get("https://api.twilio.com")
+    .intercept({ path: "/2010-04-01/Accounts/AC" + "0".repeat(32) + "/Calls.json", method: "POST" })
+    .reply(503, "x");
+  await runInDurableObject(s, async (instance) => {
+    await (instance as CallCoordinator).alarm();
+  });
+  const r = await read(s);
+  expect(r?.step).toBe("monitor");
+  expect(r?.outcome).toBeUndefined();
+  expect(r?.sid).toBeUndefined();
+  fetchMock.assertNoPendingInterceptors();
+});
 it("does not dial when the audio is too old to play", async () => {
   const s = stub();
   await seed(s, {

@@ -6,7 +6,12 @@ import type { CallRecord, CallRequest, CallTotals, CallOutcome } from "./types.j
 import { admissionRefusal, estimateCallMicroUsd } from "./policy.js";
 import { callScriptRequest, generateCallScript } from "./script.js";
 import { normalizeUlaw, ulawToWav } from "./audio.js";
-import { lookupDestination, createCallOnce, readCall } from "../../adapters/telephony/twilio.js";
+import {
+  lookupDestination,
+  createCallOnce,
+  readCall,
+  TwilioRejected,
+} from "../../adapters/telephony/twilio.js";
 import { inspectSubscription, synthesizeOnce } from "../../adapters/ai/elevenlabs.js";
 import { buildReply } from "../reply.js";
 import { sendReply } from "../../adapters/outbound/garmin-ipc-inbound.js";
@@ -15,6 +20,7 @@ import { appendCostSuffix } from "../../env.js";
 import { monthlyTotals } from "../ledger.js";
 import { CallNotPlaced } from "./errors.js";
 import { formatCallOutcome, classifyStepError } from "./outcome.js";
+import { applyCreateResult, MONITOR_AFTER_DIAL_MS, type CreateResult } from "./create-result.js";
 import { usageTotals, blankCallTotals as blank } from "./accounting.js";
 const requestSchema = z.object({
   key: z.string().regex(/^[a-f0-9]{64}$/),
@@ -27,8 +33,10 @@ const requestSchema = z.object({
 // Twilio TimeLimit is 250 s and machine detection can take 60 s: 1 + 2*80 + 60 = 221,
 // leaving ~29 s for media fetch so the <Redirect> to `finished` still runs.
 const MAX_LOOPED_AUDIO_SECONDS = 80;
-// First status check after dialing: ring Timeout 60 s + TimeLimit 250 s + 60 s margin.
-const MONITOR_AFTER_DIAL_MS = 370000;
+/** How long a served audio link stays valid after the request arrived. */
+const MEDIA_TTL_MS = 900000;
+/** Time the call itself needs the media: 60 s ring, 59 s detection, pause and fetch. */
+const DIAL_MEDIA_MARGIN_MS = 180000;
 const terminalStatuses = ["completed", "busy", "failed", "no-answer", "canceled"];
 /** Deployment-scoped durable owner of admission, paid-stage claims and call results. */
 export class CallCoordinator {
@@ -78,7 +86,7 @@ export class CallCoordinator {
         r.stage === "terminal" ||
         !r.mediaToken ||
         r.mediaToken !== u.searchParams.get("token") ||
-        Date.now() > r.receivedAt + 900000 ||
+        Date.now() > r.receivedAt + MEDIA_TTL_MS ||
         !r.audioKey
       )
         return new Response(null, { status: 404 });
@@ -160,14 +168,35 @@ export class CallCoordinator {
     reason?: string,
     terminalStatus?: string,
     failedStep?: CallRecord["failedStep"],
+    options: { createRejected?: boolean } = {},
   ): Promise<void> {
     await this.state.storage.transaction(async (tx) => {
       const r = await tx.get<CallRecord>("call:" + key);
       if (!r || r.stage === "terminal") return;
+      const preDial = outcome === "not_placed" || outcome === "preparation_uncertain";
+      const dialMayHaveHappened =
+        !!r.sid ||
+        r.stage === "active" ||
+        (r.stage === "dial_submitted" && !(options.createRejected && !r.sid));
+      const downgrade = !terminalStatus && preDial && dialMayHaveHappened;
+      if (downgrade)
+        console.log(
+          JSON.stringify({
+            event: "call_outcome_downgraded",
+            level: "warn",
+            key,
+            from: outcome,
+            stage: r.stage,
+          }),
+        );
       r.stage = "terminal";
       r.step = "done";
-      r.outcome = terminalStatus ? this.outcome(r, terminalStatus) : outcome;
-      r.reason = reason;
+      r.outcome = terminalStatus
+        ? this.outcome(r, terminalStatus)
+        : downgrade
+          ? "unknown"
+          : outcome;
+      r.reason = downgrade ? undefined : reason;
       if (failedStep) r.failedStep = failedStep;
       r.terminalAt = Date.now();
       r.token = undefined;
@@ -359,8 +388,19 @@ export class CallCoordinator {
     } else if (r.step === "dial") {
       // Durable submitted state exists before POST; a callback can bind SID immediately.
       let mayDial = false;
+      let tooOld = false;
       await this.change(r.key, (current) => {
         mayDial = false;
+        tooOld = false;
+        if (
+          current.stage !== "terminal" &&
+          current.generation === r.generation &&
+          Date.now() <= current.deadline &&
+          Date.now() > current.receivedAt + MEDIA_TTL_MS - DIAL_MEDIA_MARGIN_MS
+        ) {
+          tooOld = true;
+          return;
+        }
         if (
           current.stage === "terminal" ||
           current.generation !== r.generation ||
@@ -371,9 +411,20 @@ export class CallCoordinator {
         current.token = undefined;
         mayDial = true;
       });
+      if (tooOld) {
+        await this.finish(
+          r.key,
+          "not_placed",
+          "No call placed: the message got too old to play. Resend if still needed.",
+          undefined,
+          "dial",
+        );
+        return;
+      }
       if (!mayDial) return;
       const base = c.CALL_PUBLIC_ORIGIN.replace(/\/$/, "");
       const query = `?key=${r.key}&token=${r.token}`;
+      let result: CreateResult;
       try {
         const created = await createCallOnce(
           {
@@ -384,22 +435,49 @@ export class CallCoordinator {
           c,
           signal,
         );
+        result = { sid: created.sid };
+      } catch (e) {
+        result = e instanceof TwilioRejected ? { rejected: e.status } : { ambiguous: true };
+      }
+      let rejectedStatus: number | undefined;
+      try {
         await this.change(r.key, (current) => {
-          if (current.stage === "terminal") return;
-          if (current.sid && current.sid !== created.sid) return;
-          current.sid = created.sid;
-          current.stage = "active";
-          current.step = "monitor";
-          current.deadline = Date.now() + MONITOR_AFTER_DIAL_MS;
-          current.claimed = true;
+          rejectedStatus = undefined;
+          const d = applyCreateResult(current, result, Date.now());
+          if (d.action === "reject") rejectedStatus = d.status;
         });
       } catch {
-        await this.change(r.key, (current) => {
-          if (current.stage !== "terminal") {
-            current.step = "monitor";
-            current.deadline = Date.now() + MONITOR_AFTER_DIAL_MS;
-          }
-        });
+        // Twilio may have accepted the call. Never finish here: that would clear the
+        // token and free the slot while the phone rings. Leave the dial_submitted
+        // record; its alarm deadline routes it to monitor(). Never dial again.
+        console.log(
+          JSON.stringify({
+            event: "call_create_result_write_failed",
+            level: "error",
+            key: r.key,
+            step: "dial",
+          }),
+        );
+        return;
+      }
+      if (rejectedStatus !== undefined) {
+        console.log(
+          JSON.stringify({
+            event: "call_create_rejected",
+            level: "warn",
+            key: r.key,
+            status: rejectedStatus,
+          }),
+        );
+        await this.finish(
+          r.key,
+          "not_placed",
+          "No call placed: the phone provider refused the call. No retry.",
+          undefined,
+          "dial",
+          { createRejected: true },
+        );
+        return;
       }
       await this.schedule(Date.now() + MONITOR_AFTER_DIAL_MS);
     }

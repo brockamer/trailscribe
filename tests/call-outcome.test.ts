@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { formatCallOutcome, classifyStepError, isTimeout } from "../src/core/call/outcome.js";
+import { applyCreateResult } from "../src/core/call/create-result.js";
 import { CallNotPlaced, CallRefused } from "../src/core/call/errors.js";
 import { CallScriptError } from "../src/core/call/script.js";
 import { BUDGET_REJECTION_MESSAGE } from "../src/core/budget.js";
@@ -108,5 +109,43 @@ describe("timeouts", () => {
   });
   it.each(["dial", "monitor", "done"] as const)("%s timeout stays unknown", (step) => {
     expect(classifyStepError(timeout, step)).toEqual({ outcome: "unknown" });
+  });
+});
+
+describe("applyCreateResult", () => {
+  const sid = "CA" + "1".repeat(32);
+  const base = () => ({ stage: "dial_submitted", claimed: false }) as CallRecord;
+  it("binds a returned sid and goes active", () => {
+    const r = base();
+    expect(applyCreateResult(r, { sid }, 1000)).toEqual({ action: "bound" });
+    expect(r).toMatchObject({ sid, stage: "active", step: "monitor", claimed: true });
+  });
+  it("a rejection with no sid asks the caller to finish, and changes nothing", () => {
+    const r = base();
+    expect(applyCreateResult(r, { rejected: 403 }, 1000)).toEqual({
+      action: "reject",
+      status: 403,
+    });
+    expect(r).toEqual(base());
+  });
+  it("a rejection with a callback-bound sid does not finish", () => {
+    const r = { ...base(), sid } as CallRecord;
+    const d = applyCreateResult(r, { rejected: 403 }, 1000);
+    expect(d.action).toBe("ambiguous");
+    expect(r.step).toBe("monitor");
+    expect(r.sid).toBe(sid);
+  });
+  it("ambiguous goes to monitor without a sid", () => {
+    const r = base();
+    expect(applyCreateResult(r, { ambiguous: true }, 1000).action).toBe("ambiguous");
+    expect(r.step).toBe("monitor");
+    expect(r.sid).toBeUndefined();
+  });
+  it("leaves a terminal record or a different bound sid alone", () => {
+    const t = { ...base(), stage: "terminal" } as CallRecord;
+    expect(applyCreateResult(t, { sid }, 1).action).toBe("none");
+    const o = { ...base(), sid: "CA" + "2".repeat(32) } as CallRecord;
+    expect(applyCreateResult(o, { sid }, 1).action).toBe("none");
+    expect(o.sid).toBe("CA" + "2".repeat(32));
   });
 });

@@ -355,6 +355,13 @@ async function handleEvent(
   if (event.messageCode === 3 && /^!call(?:\s|$)/i.test((event.freeText ?? "").trim())) {
     const command = parseCommand(event.freeText ?? "");
     if (env.CALL_ENABLED !== "true" || command?.type !== "call") {
+      // Tombstone first, so a failed send still blocks a later admission (#340).
+      // withCheckpoint ignores the record status, so the send still runs after this.
+      try {
+        await markCompleted(env, key);
+      } catch {
+        log({ event: "call_tombstone_failed", level: "error", key });
+      }
       await sendPagesWithCheckpoint(
         env,
         key,
@@ -367,6 +374,18 @@ async function handleEvent(
           env,
         }),
       );
+      return;
+    }
+    let seen: unknown;
+    try {
+      seen = await readRecord(env, key);
+    } catch {
+      // Fail closed: without the replay check, admitting could dial twice.
+      log({ event: "call_replay_check_failed", level: "error", key });
+      return;
+    }
+    if (seen) {
+      log({ event: "call_replay_skipped", key });
       return;
     }
     try {

@@ -6,7 +6,19 @@ const sidSchema = z.string().regex(/^CA[0-9a-fA-F]{32}$/);
 function auth(c: CallConfig): string {
   return `Basic ${btoa(`${c.TWILIO_API_KEY_SID}:${c.TWILIO_API_KEY_SECRET}`)}`;
 }
-async function request(url: string, c: CallConfig, init: RequestInit = {}): Promise<unknown> {
+/** Twilio definitely refused a call create (HTTP 400, 401 or 403): no call exists. */
+export class TwilioRejected extends Error {
+  constructor(readonly status: 400 | 401 | 403) {
+    super(`Twilio create rejected HTTP ${status}`);
+    this.name = "TwilioRejected";
+  }
+}
+async function request(
+  url: string,
+  c: CallConfig,
+  init: RequestInit = {},
+  rejectable = false,
+): Promise<unknown> {
   try {
     const r = await fetch(url, {
       ...init,
@@ -14,9 +26,12 @@ async function request(url: string, c: CallConfig, init: RequestInit = {}): Prom
       signal: init.signal ?? AbortSignal.timeout(10000),
       headers: { Authorization: auth(c), ...init.headers },
     });
+    if (rejectable && (r.status === 400 || r.status === 401 || r.status === 403))
+      throw new TwilioRejected(r.status);
     if (!r.ok) throw new Error(`Twilio ${new URL(url).hostname} HTTP ${r.status}`);
     return await r.json();
   } catch (e) {
+    if (e instanceof TwilioRejected) throw e;
     throw new Error(
       e instanceof Error && e.message.startsWith("Twilio ")
         ? e.message
@@ -95,6 +110,7 @@ export async function createCallOnce(
         `https://api.twilio.com/2010-04-01/Accounts/${c.TWILIO_ACCOUNT_SID}/Calls.json`,
         c,
         { method: "POST", body, signal },
+        true,
       ),
     );
   if (!data.success) throw new Error("Twilio invalid call response");

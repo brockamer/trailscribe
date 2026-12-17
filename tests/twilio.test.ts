@@ -1,5 +1,10 @@
 import { it, expect, vi, afterEach } from "vitest";
-import { createCallOnce, lookupDestination, readCall } from "../src/adapters/telephony/twilio.js";
+import {
+  createCallOnce,
+  lookupDestination,
+  readCall,
+  TwilioRejected,
+} from "../src/adapters/telephony/twilio.js";
 import { parseCallConfig } from "../src/core/call/config.js";
 import { callBindings } from "./helpers/call.js";
 const config = () => parseCallConfig(callBindings())!;
@@ -136,4 +141,37 @@ it("names a timeout as a timeout", async () => {
   await expect(lookupDestination("2025550124", config())).rejects.toThrow(
     /^Twilio lookups\.twilio\.com timeout$/,
   );
+});
+const createArgs = {
+  to: "+12025550124",
+  twimlUrl: "https://example.test/t",
+  statusUrl: "https://example.test/s",
+};
+it.each([400, 401, 403])("create HTTP %i is a definite rejection", async (status) => {
+  vi.stubGlobal("fetch", async () => new Response("PRIVATE", { status }));
+  const e = await createCallOnce(createArgs, config(), new AbortController().signal).catch(
+    (x) => x,
+  );
+  expect(e).toBeInstanceOf(TwilioRejected);
+  expect(e.status).toBe(status);
+  expect(e.message).not.toMatch(/PRIVATE/);
+});
+it.each([302, 404, 429, 500])("create HTTP %i stays ambiguous", async (status) => {
+  vi.stubGlobal("fetch", async () => new Response("x", { status }));
+  const e = await createCallOnce(createArgs, config(), new AbortController().signal).catch(
+    (x) => x,
+  );
+  expect(e).not.toBeInstanceOf(TwilioRejected);
+  expect(e.message).toMatch(/^Twilio/);
+});
+it.each([400, 401, 403])("a status fetch %i is not a create rejection", async (status) => {
+  vi.stubGlobal("fetch", async () => new Response("x", { status }));
+  const e = await readCall("CA" + "1".repeat(32), config()).catch((x) => x);
+  expect(e).toBeInstanceOf(Error);
+  expect(e).not.toBeInstanceOf(TwilioRejected);
+});
+it("a 401 on lookup is not a create rejection", async () => {
+  vi.stubGlobal("fetch", async () => new Response("x", { status: 401 }));
+  const e = await lookupDestination("2025550124", config()).catch((x) => x);
+  expect(e).not.toBeInstanceOf(TwilioRejected);
 });

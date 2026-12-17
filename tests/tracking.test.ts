@@ -1537,6 +1537,7 @@ describe("Q6-A: Stop stamps the session stopped (#300)", () => {
 
   test("a fresh Start reopens the session", async () => {
     const env = makeTestEnv();
+    await recordSessionStart(env, IMEI, S0);
     await markSessionStopped(env, IMEI, { startedAt: S0 }, S0 + 1000);
     await recordSessionStart(env, IMEI, S0 + 5000);
     expect(await readOpenSessionStart(env, IMEI)).toBe(S0 + 5000);
@@ -1566,6 +1567,9 @@ describe("handleStopTrack — track notes (#300)", () => {
   test("Stop feeds only in-window entries to narrative and publish, then clears the store", async () => {
     const env = makeTestEnv();
     const { narrativeSpy, publishSpy } = await stubHappyPath(env);
+    // #342: an older Start no longer overwrites an open newer one, so drop the
+    // helper's seeded session before recording the earlier one.
+    await env.TS_TRACKS.delete(`track_start:${IMEI}`);
     await recordSessionStart(env, IMEI, SS);
     await putJSON(env.TS_TRACKS, KEY, {
       notes: [
@@ -1587,7 +1591,14 @@ describe("handleStopTrack — track notes (#300)", () => {
     expect(publishSpy.mock.calls[0][0].posts).toEqual([
       { title: "Sabrina Sunset", url: "https://x.test/a" },
     ]);
-    expect(await env.TS_TRACKS.get(KEY)).toBeNull();
+    // #342: the cleanup is scoped to the closed outing, so entries outside
+    // [startedAt, closedAt] (a later session's, an earlier outing's) stay.
+    const left = JSON.parse((await env.TS_TRACKS.get(KEY)) as string) as {
+      notes: { id: string }[];
+      posts: unknown[];
+    };
+    expect(left.notes.map((n) => n.id).sort()).toEqual(["late", "stale"]);
+    expect(left.posts).toEqual([]);
   });
 
   test("no store: narrative input carries empty notes and postTitles", async () => {

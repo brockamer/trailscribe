@@ -85,14 +85,14 @@ export async function readTrackNotes(env: Env, imei: string): Promise<TrackNotes
   }
 }
 
-async function readPruned(env: Env, imei: string, startedAt: number): Promise<TrackNotesRecord> {
+async function readPruned(env: Env, imei: string, floor: number): Promise<TrackNotesRecord> {
   const rec = await readTrackNotes(env, imei);
   return {
     notes: rec.notes.filter(
-      (e) => !!e && typeof e === "object" && typeof e.sentAt === "number" && e.sentAt >= startedAt,
+      (e) => !!e && typeof e === "object" && typeof e.sentAt === "number" && e.sentAt >= floor,
     ),
     posts: rec.posts.filter(
-      (e) => !!e && typeof e === "object" && typeof e.sentAt === "number" && e.sentAt >= startedAt,
+      (e) => !!e && typeof e === "object" && typeof e.sentAt === "number" && e.sentAt >= floor,
     ),
   };
 }
@@ -100,7 +100,8 @@ async function readPruned(env: Env, imei: string, startedAt: number): Promise<Tr
 /**
  * Append a `!note` to the open session's record under `track_notes:<imei>`.
  *
- * Entries older than `startedAt` (an earlier session) are pruned first. A note
+ * Entries older than `floor` (default `startedAt`; lower while an earlier
+ * outing's Stop may still arrive, #342) are pruned first. A note
  * composed before the session started is refused. A repeated `id` is a
  * duplicate (Garmin re-delivery); a 13th note is `full`.
  *
@@ -113,18 +114,25 @@ export async function appendTrackNote(
   imei: string,
   startedAt: number,
   note: TrackNoteEntry,
+  floor: number = startedAt,
 ): Promise<AppendNoteResult> {
-  const rec = await readPruned(env, imei, startedAt);
+  const rec = await readPruned(env, imei, Math.min(floor, startedAt));
   if (note.sentAt < startedAt) return { status: "before_session" };
   if (rec.notes.some((e) => e.id === note.id)) {
-    return { status: "duplicate", count: rec.notes.length };
+    return {
+      status: "duplicate",
+      count: rec.notes.filter((e) => e.sentAt >= startedAt).length,
+    };
   }
-  if (rec.notes.length >= TRACK_NOTES_MAX) return { status: "full" };
+  // The cap and the count cover this session's entries only: entries kept by a
+  // lower floor belong to an earlier outing and must not fill the new one (#342).
+  const own = rec.notes.filter((e) => e.sentAt >= startedAt).length;
+  if (own >= TRACK_NOTES_MAX) return { status: "full" };
   rec.notes.push({ ...note, text: cleanEntryText(note.text) });
   await putJSON(env.TS_TRACKS, trackNotesKey(imei), rec, {
     expirationTtl: TRACK_NOTES_TTL_SECONDS,
   });
-  return { status: "stored", count: rec.notes.length };
+  return { status: "stored", count: own + 1 };
 }
 
 /**
@@ -136,11 +144,12 @@ export async function appendTrackPost(
   imei: string,
   startedAt: number,
   post: TrackPostEntry,
+  floor: number = startedAt,
 ): Promise<AppendPostStatus> {
-  const rec = await readPruned(env, imei, startedAt);
+  const rec = await readPruned(env, imei, Math.min(floor, startedAt));
   if (post.sentAt < startedAt) return "before_session";
   if (rec.posts.some((e) => e.id === post.id)) return "duplicate";
-  if (rec.posts.length >= TRACK_POSTS_MAX) return "full";
+  if (rec.posts.filter((e) => e.sentAt >= startedAt).length >= TRACK_POSTS_MAX) return "full";
   rec.posts.push({ ...post, title: cleanEntryText(post.title) });
   await putJSON(env.TS_TRACKS, trackNotesKey(imei), rec, {
     expirationTtl: TRACK_NOTES_TTL_SECONDS,
@@ -193,4 +202,37 @@ export function selectSessionEntries(
 /** Delete the notes record for an IMEI. Idempotent. */
 export async function clearTrackNotes(env: Env, imei: string): Promise<void> {
   await env.TS_TRACKS.delete(trackNotesKey(imei));
+}
+
+/**
+ * Delete only the entries of the closed outing, `startedAt <= sentAt <= closedAt`
+ * (#342), and keep the rest: a newer session's entries (later) and an earlier
+ * outing's still-retryable ones (before). Removes the key when nothing is left.
+ */
+export async function clearTrackNotesBetween(
+  env: Env,
+  imei: string,
+  startedAt: number,
+  closedAt: number,
+): Promise<void> {
+  const rec = await readTrackNotes(env, imei);
+  const keep = <T extends { sentAt: number }>(list: T[]): T[] =>
+    list.filter(
+      (e) =>
+        !(
+          !!e &&
+          typeof e === "object" &&
+          typeof e.sentAt === "number" &&
+          e.sentAt >= startedAt &&
+          e.sentAt <= closedAt
+        ),
+    );
+  const next = { notes: keep(rec.notes), posts: keep(rec.posts) };
+  if (next.notes.length === 0 && next.posts.length === 0) {
+    await clearTrackNotes(env, imei);
+    return;
+  }
+  await putJSON(env.TS_TRACKS, trackNotesKey(imei), next, {
+    expirationTtl: TRACK_NOTES_TTL_SECONDS,
+  });
 }

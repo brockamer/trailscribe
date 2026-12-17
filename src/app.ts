@@ -512,14 +512,28 @@ async function handleEvent(
       // (Stop Track) for this IMEI uses it as the MapShare KML query's d1
       // lower bound. Without this, closely-spaced sessions conflate.
       try {
-        await recordSessionStart(env, event.imei, event.timeStamp);
-        log({
-          event: "track_session_start_recorded",
-          level: "info",
-          imei: event.imei,
-          startedAt: event.timeStamp,
-          key,
-        });
+        const result = await recordSessionStart(env, event.imei, event.timeStamp);
+        if (result.status === "ignored") {
+          // Out-of-order Start (#342): a same-timestamp Start after its Stop
+          // stamped, or an older Start arriving after a newer open one.
+          log({
+            event: "track_session_start_ignored",
+            level: "info",
+            imei: event.imei,
+            startedAt: event.timeStamp,
+            reason: result.reason,
+            key,
+          });
+        } else {
+          log({
+            event: "track_session_start_recorded",
+            level: "info",
+            imei: event.imei,
+            startedAt: event.timeStamp,
+            key,
+            ...(result.status === "unchanged" ? { unchanged: true } : {}),
+          });
+        }
       } catch (err) {
         log({
           event: "track_session_start_record_failed",

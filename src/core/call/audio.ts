@@ -1,3 +1,4 @@
+import { AUDIO_TOO_LONG } from "./errors.js";
 const MAX_ULAW_BYTES = 1440000;
 const TARGET_PEAK = Math.round(0.89 * 32767);
 const MAX_GAIN = 4;
@@ -36,7 +37,8 @@ export function normalizeUlaw(ulaw: Uint8Array): Uint8Array {
 
 /** Wrap bounded 8 kHz mono mu-law in a WAV (format tag 7) without estimating from text. */
 export function ulawToWav(ulaw: Uint8Array): { bytes: Uint8Array; durationSeconds: number } {
-  if (!ulaw.length || ulaw.length > MAX_ULAW_BYTES) throw new Error("Invalid call audio duration");
+  if (ulaw.length > MAX_ULAW_BYTES) throw new Error(AUDIO_TOO_LONG);
+  if (!ulaw.length) throw new Error("Invalid call audio duration");
   const pad = ulaw.length % 2; // RIFF chunks are word-aligned; pad an odd data chunk.
   const bytes = new Uint8Array(58 + ulaw.length + pad);
   const v = new DataView(bytes.buffer);

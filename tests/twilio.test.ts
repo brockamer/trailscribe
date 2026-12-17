@@ -131,3 +131,9 @@ it.each(["911", "+19005550123", "+19765550123"])(
     expect(f).not.toHaveBeenCalled();
   },
 );
+it("names a timeout as a timeout", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new DOMException("t", "TimeoutError")));
+  await expect(lookupDestination("2025550124", config())).rejects.toThrow(
+    /^Twilio lookups\.twilio\.com timeout$/,
+  );
+});

@@ -1,5 +1,6 @@
 import { it, expect, vi, afterEach } from "vitest";
-import { generateCallScript } from "../src/core/call/script.js";
+import { generateCallScript, CallScriptError } from "../src/core/call/script.js";
+import { classifyStepError } from "../src/core/call/outcome.js";
 import { chatCompletion } from "../src/adapters/ai/openrouter.js";
 import { parseCallConfig } from "../src/core/call/config.js";
 import { callBindings } from "./helpers/call.js";
@@ -78,7 +79,30 @@ it("rejects oversized output before synthesis", async () => {
       makeEnv(),
       new AbortController().signal,
     ),
-  ).rejects.toThrow();
+  ).rejects.toMatchObject({
+    name: "CallScriptError",
+    kind: "too_long",
+    usage: { total_tokens: 2 },
+  });
+});
+it("treats finish_reason length as too_long with usage", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(
+      Response.json({
+        choices: [{ message: { content: '{"text":"cut' }, finish_reason: "length" }],
+        usage: { prompt_tokens: 1, completion_tokens: 3000, total_tokens: 3001 },
+      }),
+    ),
+  );
+  const e = await generateCallScript(
+    "hello",
+    parseCallConfig(callBindings())!,
+    makeEnv(),
+    new AbortController().signal,
+  ).catch((x) => x);
+  expect(e).toBeInstanceOf(CallScriptError);
+  expect(e).toMatchObject({ kind: "too_long", usage: { total_tokens: 3001 } });
 });
 it("no-retry mode does not retry a server error", async () => {
   const f = vi.fn().mockResolvedValue(new Response("PRIVATE", { status: 503 }));
@@ -91,5 +115,30 @@ it("no-retry mode does not retry a server error", async () => {
       new AbortController().signal,
     ),
   ).rejects.toThrow("Call script preparation failed");
+  expect(f).toHaveBeenCalledTimes(1);
+});
+it("maps a fetch timeout in the script step to the timeout reply", async () => {
+  const f = vi.fn().mockRejectedValue(new DOMException("t", "TimeoutError"));
+  vi.stubGlobal("fetch", f);
+  const err = await generateCallScript(
+    "arrive Sunday",
+    parseCallConfig(callBindings())!,
+    makeEnv(),
+    new AbortController().signal,
+  ).catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(CallScriptError);
+  expect(classifyStepError(err, "script").reason).toBe(
+    "No call placed: a provider timed out. Resend if still needed.",
+  );
+  expect(f).toHaveBeenCalledTimes(1);
+});
+it("does not retry after the caller signal aborted", async () => {
+  const f = vi.fn().mockRejectedValue(new DOMException("t", "AbortError"));
+  vi.stubGlobal("fetch", f);
+  const ac = new AbortController();
+  ac.abort();
+  await expect(
+    chatCompletion({ req: { model: "m", messages: [] }, env: makeEnv(), signal: ac.signal }),
+  ).rejects.toThrow();
   expect(f).toHaveBeenCalledTimes(1);
 });

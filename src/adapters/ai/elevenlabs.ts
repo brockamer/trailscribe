@@ -1,5 +1,7 @@
 import { z } from "zod";
 import type { CallConfig } from "../../core/call/config.js";
+import { AUDIO_TOO_LONG } from "../../core/call/errors.js";
+import { isTimeout } from "../../core/call/outcome.js";
 export interface VoiceEntitlements {
   remainingCredits: number;
   instantCloning: boolean;
@@ -18,7 +20,9 @@ async function get(path: string, c: CallConfig): Promise<unknown> {
     throw new Error(
       e instanceof Error && e.message.startsWith("ElevenLabs ")
         ? e.message
-        : "ElevenLabs account unavailable",
+        : isTimeout(e)
+          ? `ElevenLabs ${path.split("/")[0]} timeout`
+          : "ElevenLabs account unavailable",
       { cause: e },
     );
   }
@@ -34,8 +38,10 @@ export async function inspectSubscription(c: CallConfig): Promise<VoiceEntitleme
       can_use_professional_voice_cloning: z.boolean().optional(),
     })
     .safeParse(await get("user/subscription", c));
-  if (!p.success || p.data.character_count >= p.data.character_limit)
-    throw new Error("ElevenLabs credits unavailable");
+  if (!p.success) throw new Error("ElevenLabs credits unavailable");
+  // Exhausted quota is valid data: report zero remaining so callers refuse with the credits reply.
+  if (p.data.character_count >= p.data.character_limit)
+    return { remainingCredits: 0, instantCloning: false, professionalCloning: false };
   const voice = z
     .object({ voice_id: z.literal(c.ELEVENLABS_VOICE_ID) })
     .safeParse(await get(`voices/${c.ELEVENLABS_VOICE_ID}`, c));
@@ -83,7 +89,7 @@ export async function synthesizeOnce(
         length += value.length;
         if (length > 1440000) {
           await reader.cancel();
-          throw new Error();
+          throw new Error(AUDIO_TOO_LONG);
         }
         chunks.push(value);
       }
@@ -100,9 +106,12 @@ export async function synthesizeOnce(
     return { ulaw, requestId: r.headers.get("request-id") ?? undefined };
   } catch (e) {
     throw new Error(
-      e instanceof Error && e.message.startsWith("ElevenLabs tts HTTP ")
+      e instanceof Error &&
+        (e.message.startsWith("ElevenLabs tts HTTP ") || e.message === AUDIO_TOO_LONG)
         ? e.message
-        : "ElevenLabs request failed",
+        : isTimeout(e)
+          ? "ElevenLabs tts timeout"
+          : "ElevenLabs request failed",
       { cause: e },
     );
   }

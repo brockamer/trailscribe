@@ -20,7 +20,7 @@ it("requests bounded mu-law and reports unknown credits honestly", async () => {
   expect(result.credits).toBeUndefined();
   expect(result.ulaw.length).toBe(2);
 });
-it("rejects exhausted credit quota before dialing", async () => {
+it("reports exhausted credit quota as zero remaining before dialing", async () => {
   vi.stubGlobal(
     "fetch",
     vi
@@ -29,7 +29,7 @@ it("rejects exhausted credit quota before dialing", async () => {
         Response.json({ character_count: 100, character_limit: 100, status: "active" }),
       ),
   );
-  await expect(inspectSubscription(config())).rejects.toThrow();
+  expect((await inspectSubscription(config())).remainingCredits).toBe(0);
 });
 it("rejects malformed account quota", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ status: "active" })));
@@ -58,4 +58,40 @@ it("does not retry a synthesis server error and reports only its status", async 
     /^ElevenLabs tts HTTP 503$/,
   );
   expect(f).toHaveBeenCalledTimes(1);
+});
+it("names the audio length cap", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(new Response(new Uint8Array(1440001), { status: 200 })),
+  );
+  await expect(synthesizeOnce("hello", config(), new AbortController().signal)).rejects.toThrow(
+    /^ElevenLabs audio too long$/,
+  );
+});
+it("names a timeout as a timeout", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new DOMException("t", "TimeoutError")));
+  await expect(inspectSubscription(config())).rejects.toThrow(/^ElevenLabs user timeout$/);
+});
+it("names a synthesis timeout as tts", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new DOMException("t", "TimeoutError")));
+  await expect(synthesizeOnce("hello", config(), new AbortController().signal)).rejects.toThrow(
+    /^ElevenLabs tts timeout$/,
+  );
+});
+it("reports an exhausted quota as zero remaining, not a failure", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValue(
+        new Response(
+          JSON.stringify({ character_count: 100, character_limit: 100, status: "active" }),
+        ),
+      ),
+  );
+  expect((await inspectSubscription(config())).remainingCredits).toBe(0);
+});
+it("keeps malformed subscription data a generic failure", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ x: 1 }))));
+  await expect(inspectSubscription(config())).rejects.toThrow(/^ElevenLabs credits unavailable$/);
 });

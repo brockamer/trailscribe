@@ -19,9 +19,10 @@ it("measures 180 seconds from samples and writes a mu-law WAV header", () => {
   expect(v.getUint32(46, true)).toBe(1440000);
   expect(v.getUint32(54, true)).toBe(1440000);
 });
-it.each([0, 1440001])("rejects invalid or overlong audio %i", (length) =>
-  expect(() => ulawToWav(new Uint8Array(length))).toThrow("Invalid call audio duration"),
-);
+it("rejects empty audio", () =>
+  expect(() => ulawToWav(new Uint8Array(0))).toThrow("Invalid call audio duration"));
+it("rejects overlong audio with the too-long message", () =>
+  expect(() => ulawToWav(new Uint8Array(1440001))).toThrow("ElevenLabs audio too long"));
 it("round-trips known mu-law values", () => {
   expect(ulawDecode(0xff)).toBe(0);
   expect(ulawDecode(0x80)).toBe(32124);

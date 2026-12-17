@@ -10,9 +10,11 @@ import { lookupDestination, createCallOnce, readCall } from "../../adapters/tele
 import { inspectSubscription, synthesizeOnce } from "../../adapters/ai/elevenlabs.js";
 import { buildReply } from "../reply.js";
 import { sendReply } from "../../adapters/outbound/garmin-ipc-inbound.js";
-import { checkBudget } from "../budget.js";
+import { BUDGET_REJECTION_MESSAGE, checkBudget } from "../budget.js";
 import { appendCostSuffix } from "../../env.js";
 import { monthlyTotals } from "../ledger.js";
+import { CallNotPlaced } from "./errors.js";
+import { formatCallOutcome, classifyStepError } from "./outcome.js";
 import { usageTotals, blankCallTotals as blank } from "./accounting.js";
 const requestSchema = z.object({
   key: z.string().regex(/^[a-f0-9]{64}$/),
@@ -28,21 +30,6 @@ const MAX_LOOPED_AUDIO_SECONDS = 80;
 // First status check after dialing: ring Timeout 60 s + TimeLimit 250 s + 60 s margin.
 const MONITOR_AFTER_DIAL_MS = 370000;
 const terminalStatuses = ["completed", "busy", "failed", "no-answer", "canceled"];
-/** Conservative user-visible outcomes; no claim that a person heard the message. */
-export function formatCallOutcome(r: CallRecord): string {
-  const messages: Record<CallOutcome, string> = {
-    refused: r.reason ?? "Call refused.",
-    preparation_uncertain: "Call preparation failed or timed out. No automatic retry.",
-    busy: "Call busy. No retry.",
-    no_answer: "No answer. No retry.",
-    failed: "Call failed. No retry.",
-    sequence_finished: "Call answered; playback sequence finished.",
-    voicemail_sequence_finished: "Voicemail detected; playback sequence finished.",
-    playback_unconfirmed: "Call ended; full playback unconfirmed.",
-    unknown: "Call outcome unknown. It may have connected. No automatic retry.",
-  };
-  return messages[r.outcome ?? "unknown"];
-}
 /** Deployment-scoped durable owner of admission, paid-stage claims and call results. */
 export class CallCoordinator {
   constructor(
@@ -115,6 +102,19 @@ export class CallCoordinator {
           ? part.suffix
           : (part.length ?? object.size - offset)
         : object.size;
+      // Only a GET reaching the end of the object counts as served; a HEAD or short range proves nothing about playback.
+      if (request.method === "GET" && offset + length >= object.size) {
+        try {
+          await this.change(r.key, (current) => {
+            if (current.stage !== "terminal") current.mediaServed = true;
+          });
+        } catch {
+          // A missing mark is the safe failure: "finished" is simply not claimed.
+          console.warn(
+            JSON.stringify({ event: "call_media_marker_failed", level: "warn", key: r.key }),
+          );
+        }
+      }
       return new Response(request.method === "HEAD" ? null : object.body, {
         status: range ? 206 : 200,
         headers: {
@@ -159,6 +159,7 @@ export class CallCoordinator {
     outcome: CallOutcome,
     reason?: string,
     terminalStatus?: string,
+    failedStep?: CallRecord["failedStep"],
   ): Promise<void> {
     await this.state.storage.transaction(async (tx) => {
       const r = await tx.get<CallRecord>("call:" + key);
@@ -167,6 +168,7 @@ export class CallCoordinator {
       r.step = "done";
       r.outcome = terminalStatus ? this.outcome(r, terminalStatus) : outcome;
       r.reason = reason;
+      if (failedStep) r.failedStep = failedStep;
       r.terminalAt = Date.now();
       r.token = undefined;
       r.tokenHash = undefined;
@@ -202,10 +204,10 @@ export class CallCoordinator {
             error: e instanceof Error ? e.message.slice(0, 120) : "unknown",
           }),
         );
-        await this.finish(
-          record.key,
-          record.step === "dial" || record.step === "monitor" ? "unknown" : "failed",
-        );
+        const { outcome, reason } = classifyStepError(e, record.step);
+        const failedStep =
+          record.step === "monitor" || record.step === "done" ? "dial" : record.step;
+        await this.finish(record.key, outcome, reason, undefined, failedStep);
       }
     }
     for (const r of (await this.state.storage.list<CallRecord>({ prefix: "call:" })).values())
@@ -266,14 +268,14 @@ export class CallCoordinator {
       const quote = await lookupDestination(r.number, c);
       const entitlement = await inspectSubscription(c);
       if (entitlement.remainingCredits < 2400 * c.rates.ttsCreditsPerChar)
-        throw new Error("Credits insufficient");
+        throw new CallNotPlaced("No call placed: voice credits are low.");
       const inputBound =
         new TextEncoder().encode(JSON.stringify(callScriptRequest(r.note, c, this.env))).length +
         256;
       const budget = await checkBudget({ ...this.env, TS_CALLS: undefined }, inputBound + 3000);
       const daily = (await this.state.storage.get<CallTotals>("totals:" + r.day)) ?? blank();
       if (!budget.allowed || budget.remaining - daily.tokens < inputBound + 3000)
-        throw new Error("Token budget exceeded");
+        throw new CallNotPlaced("No call placed. " + BUDGET_REJECTION_MESSAGE);
       const reserve = estimateCallMicroUsd(inputBound, c, quote);
       const ok = await this.state.storage.transaction(async (tx) => {
         const current = await tx.get<CallRecord>("call:" + r.key);
@@ -331,7 +333,7 @@ export class CallCoordinator {
     } else if (r.step === "audio") {
       const quota = await inspectSubscription(c);
       if (quota.remainingCredits < r.script!.length * c.rates.ttsCreditsPerChar)
-        throw new Error("Credits insufficient");
+        throw new CallNotPlaced("No call placed: voice credits are low.");
       const speech = await synthesizeOnce(r.script!, c, signal);
       const audio = ulawToWav(normalizeUlaw(speech.ulaw));
       const audioKey = "call/" + r.key + ".wav";
@@ -476,7 +478,12 @@ export class CallCoordinator {
       current.sid = data.CallSid;
       if (data.kind === "twiml" && data.AnsweredBy) current.detection = data.AnsweredBy;
       // Twilio still follows the <Redirect> after a hang-up mid-<Play>; only a live call proves playback ended.
-      if (data.kind === "finished" && current.twimlClaimed && data.CallStatus === "in-progress")
+      if (
+        data.kind === "finished" &&
+        current.twimlClaimed &&
+        current.mediaServed &&
+        data.CallStatus === "in-progress"
+      )
         current.sequenceFinished = true;
     });
     if (!bound) return new Response(null, { status: 403 });

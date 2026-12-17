@@ -1,11 +1,13 @@
 import { z } from "zod";
 import type { Env } from "../../env.js";
+import { CallScriptError } from "./errors.js";
 import type { CallConfig } from "./config.js";
 import {
   chatCompletion,
   type ChatCompletionRequest,
   type ChatCompletionResponse,
 } from "../../adapters/ai/openrouter.js";
+export { CallScriptError };
 /** Build only note/style instructions; telemetry and prior messages are excluded. */
 export function callScriptRequest(note: string, c: CallConfig, env: Env): ChatCompletionRequest {
   if (!note.trim() || note.length > 1600)
@@ -44,6 +46,7 @@ export async function generateCallScript(
   env: Env,
   signal: AbortSignal,
 ): Promise<{ text: string; usage: ChatCompletionResponse["usage"] }> {
+  let usage: ChatCompletionResponse["usage"] | undefined;
   try {
     const r = await chatCompletion({
       req: callScriptRequest(note, c, env),
@@ -52,13 +55,16 @@ export async function generateCallScript(
       retryPolicy: "none",
       signal,
     });
-    if (r.choices[0]?.finish_reason !== "stop") throw new Error();
+    usage = r.usage;
+    const finish = r.choices[0]?.finish_reason;
+    if (finish === "length") throw new CallScriptError("too_long", usage);
+    if (finish !== "stop") throw new Error();
     const parsed = z
       .object({ text: z.string().trim().min(1) })
       .strict()
       .parse(JSON.parse(r.choices[0].message.content));
     const text = `An automated message from ${c.CALL_SENDER_NAME}. ${parsed.text}`;
-    if (text.length > 2400) throw new Error();
+    if (text.length > 2400) throw new CallScriptError("too_long", usage);
     z.object({
       prompt_tokens: z.number().nonnegative(),
       completion_tokens: z.number().nonnegative(),
@@ -66,7 +72,8 @@ export async function generateCallScript(
       cost: z.number().nonnegative().optional(),
     }).parse(r.usage);
     return { text, usage: r.usage };
-  } catch {
-    throw new Error("Call script preparation failed");
+  } catch (e) {
+    if (e instanceof CallScriptError) throw e;
+    throw new CallScriptError("invalid", usage, { cause: e });
   }
 }

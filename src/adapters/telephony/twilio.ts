@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { CallConfig } from "../../core/call/config.js";
+import { isTimeout } from "../../core/call/outcome.js";
 import type { DestinationQuote } from "../../core/call/types.js";
 const sidSchema = z.string().regex(/^CA[0-9a-fA-F]{32}$/);
 function auth(c: CallConfig): string {
@@ -17,7 +18,11 @@ async function request(url: string, c: CallConfig, init: RequestInit = {}): Prom
     return await r.json();
   } catch (e) {
     throw new Error(
-      e instanceof Error && e.message.startsWith("Twilio ") ? e.message : "Twilio request failed",
+      e instanceof Error && e.message.startsWith("Twilio ")
+        ? e.message
+        : isTimeout(e)
+          ? `Twilio ${new URL(url).hostname} timeout`
+          : "Twilio request failed",
       { cause: e },
     );
   }

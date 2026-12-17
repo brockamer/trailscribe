@@ -16,6 +16,7 @@ export type CallStage =
   | "terminal";
 export type CallOutcome =
   | "refused"
+  | "not_placed"
   | "preparation_uncertain"
   | "busy"
   | "no_answer"
@@ -68,6 +69,8 @@ export interface CallRecord extends CallRequest {
   priceCheckAt?: number;
   priceChecks?: number;
   outcome?: CallOutcome;
+  failedStep?: "preflight" | "script" | "audio" | "dial";
+  mediaServed?: boolean;
   reason?: string;
   quote?: DestinationQuote;
   script?: string;

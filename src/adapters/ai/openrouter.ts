@@ -48,8 +48,8 @@ export interface ChatCompletionResponse {
 export class LLMError extends Error {
   public readonly status: number;
 
-  constructor(opts: { status: number; message: string }) {
-    super(opts.message);
+  constructor(opts: { status: number; message: string }, options?: { cause?: unknown }) {
+    super(opts.message, options);
     this.name = "LLMError";
     this.status = opts.status;
   }
@@ -183,10 +183,15 @@ async function postWithRetry(args: ChatCompletionArgs): Promise<ChatCompletionRe
     try {
       res = await fetch(url, init);
     } catch (e) {
-      lastErr = new LLMError({
-        status: 0,
-        message: `network error: ${e instanceof Error ? e.message : String(e)}`,
-      });
+      lastErr = new LLMError(
+        {
+          status: 0,
+          message: `network error: ${e instanceof Error ? e.message : String(e)}`,
+        },
+        { cause: e },
+      );
+      // An aborted caller signal fails every further attempt at once; stop instead of retrying.
+      if (args.signal?.aborted) throw lastErr;
       continue;
     }
 

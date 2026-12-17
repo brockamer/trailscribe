@@ -182,18 +182,57 @@ it("atomically binds only one of two racing callback SIDs", async () => {
 });
 it("keeps reconciliation alive after playback finishes", async () => {
   const s = stub();
-  await seed(s, { ...record(), twimlClaimed: true });
+  await seed(s, { ...record(), twimlClaimed: true, mediaServed: true });
   expect((await event(s, { kind: "finished", CallStatus: "in-progress" })).status).toBe(200);
   const r = await read(s);
   expect(r?.sequenceFinished).toBe(true);
   expect(r?.stage).not.toBe("terminal");
   expect(r?.step).toBe("monitor");
 });
+it("playback finished without a served media GET leaves the marker unset", async () => {
+  const s = stub();
+  await seed(s, { ...record(), twimlClaimed: true });
+  expect((await event(s, { kind: "finished", CallStatus: "in-progress" })).status).toBe(200);
+  const r = await read(s);
+  expect(r?.sequenceFinished).not.toBe(true);
+  expect(r?.step).toBe("monitor");
+});
+it.each(["GET", "HEAD"])(
+  "playback media %s sets the served marker only for GET",
+  async (method) => {
+    const s = stub();
+    await seed(s, record());
+    await runInDurableObject(s, async (instance) => {
+      await (instance as unknown as { env: Env }).env.TS_CALL_AUDIO!.put("call/test.wav", "RIFF");
+    });
+    const res = await s.fetch(`https://internal/media?key=${"a".repeat(64)}&token=media`, {
+      method,
+    });
+    expect(res.status).toBe(200);
+    expect((await read(s))?.mediaServed === true).toBe(method === "GET");
+  },
+);
+it.each([
+  ["bytes=0-1", false],
+  ["bytes=2-", true],
+  ["bytes=-1", true],
+  ["bytes=0-3", true],
+])("a range %s sets the served marker: %s", async (range, marked) => {
+  const s = stub();
+  await seed(s, record());
+  await bindings.TS_CALL_AUDIO!.put("call/test.wav", new Uint8Array([1, 2, 3, 4]));
+  const res = await s.fetch(`https://internal/media?key=${"a".repeat(64)}&token=media`, {
+    headers: { Range: range },
+  });
+  expect(res.status).toBe(206);
+  expect((await read(s))?.mediaServed === true).toBe(marked);
+  await bindings.TS_CALL_AUDIO!.delete("call/test.wav");
+});
 it.each(["completed", "ringing"])(
   "does not count playback finished when the call was already %s (hang-up mid-message)",
   async (status) => {
     const s = stub();
-    await seed(s, { ...record(), twimlClaimed: true });
+    await seed(s, { ...record(), twimlClaimed: true, mediaServed: true });
     const lines: string[] = [];
     const orig = console.log;
     console.log = (m: unknown) => void lines.push(String(m));
@@ -474,5 +513,37 @@ it("accounting writes nothing when usage is unchanged and updates both aggregate
     puts.length = 0;
     await account(r);
     expect(puts).toEqual([]);
+  });
+});
+it("finishes a preflight failure as not placed", async () => {
+  const s = stub();
+  const r = { ...record(), stage: "admitted", step: "preflight", claimed: false } as CallRecord;
+  await seed(s, r);
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  fetchMock
+    .get("https://lookups.twilio.com")
+    .intercept({ path: /^\/v2\/PhoneNumbers\// })
+    .reply(200, JSON.stringify({ valid: true, country_code: "US", phone_number: "+12025550124" }));
+  fetchMock
+    .get("https://pricing.twilio.com")
+    .intercept({ path: /^\/v2\/Voice\/Numbers\// })
+    .reply(
+      200,
+      JSON.stringify({ price_unit: "USD", outbound_call_prices: [{ current_price: "0.02" }] }),
+    );
+  fetchMock
+    .get("https://api.elevenlabs.io")
+    .intercept({ path: "/v1/user/subscription" })
+    .reply(500, "{}");
+  await runInDurableObject(s, async (instance) => {
+    await (instance as CallCoordinator).alarm();
+  });
+  fetchMock.assertNoPendingInterceptors();
+  const after = await read(s);
+  expect(after?.outcome).toBe("not_placed");
+  expect(after?.failedStep).toBe("preflight");
+  await runInDurableObject(s, async (_i, state) => {
+    expect(await state.storage.get("active")).toBeUndefined();
   });
 });

@@ -440,11 +440,26 @@ export class CallCoordinator {
         result = e instanceof TwilioRejected ? { rejected: e.status } : { ambiguous: true };
       }
       let rejectedStatus: number | undefined;
-      await this.change(r.key, (current) => {
-        rejectedStatus = undefined;
-        const d = applyCreateResult(current, result, Date.now());
-        if (d.action === "reject") rejectedStatus = d.status;
-      });
+      try {
+        await this.change(r.key, (current) => {
+          rejectedStatus = undefined;
+          const d = applyCreateResult(current, result, Date.now());
+          if (d.action === "reject") rejectedStatus = d.status;
+        });
+      } catch {
+        // Twilio may have accepted the call. Never finish here: that would clear the
+        // token and free the slot while the phone rings. Leave the dial_submitted
+        // record; its alarm deadline routes it to monitor(). Never dial again.
+        console.log(
+          JSON.stringify({
+            event: "call_create_result_write_failed",
+            level: "error",
+            key: r.key,
+            step: "dial",
+          }),
+        );
+        return;
+      }
       if (rejectedStatus !== undefined) {
         console.log(
           JSON.stringify({

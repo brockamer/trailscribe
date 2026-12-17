@@ -225,6 +225,10 @@ it("does not dial when the audio is too old to play", async () => {
   });
   fetchMock.activate();
   fetchMock.disableNetConnect();
+  fetchMock
+    .get("https://api.twilio.com")
+    .intercept({ path: "/2010-04-01/Accounts/AC" + "0".repeat(32) + "/Calls.json", method: "POST" })
+    .reply(201, { sid: "CA" + "1".repeat(32) });
   await runInDurableObject(s, async (instance, state) => {
     await (instance as CallCoordinator).alarm();
     expect(await state.storage.get("active")).toBeUndefined();
@@ -236,7 +240,78 @@ it("does not dial when the audio is too old to play", async () => {
     "No call placed: the message got too old to play. Resend if still needed.",
   );
   expect(r?.sid).toBeUndefined();
+  // The dial interceptor is still unconsumed: no Twilio request was made.
+  expect(() => fetchMock.assertNoPendingInterceptors()).toThrow();
+  // Drain it so it cannot leak into the next test.
+  await fetch("https://api.twilio.com/2010-04-01/Accounts/AC" + "0".repeat(32) + "/Calls.json", {
+    method: "POST",
+  });
   fetchMock.assertNoPendingInterceptors();
+});
+it("a failed write of a successful create result leaves the call for the monitor and never redials", async () => {
+  const s = stub();
+  await seed(s, { ...record(), claimed: false, stage: "audio_ready" });
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  fetchMock
+    .get("https://api.twilio.com")
+    .intercept({ path: "/2010-04-01/Accounts/AC" + "0".repeat(32) + "/Calls.json", method: "POST" })
+    .reply(201, { sid: "CA" + "1".repeat(32) });
+  const lines: string[] = [];
+  const orig = console.log;
+  console.log = (m: unknown) => void lines.push(String(m));
+  try {
+    await runInDurableObject(s, async (instance, state) => {
+      const c = instance as unknown as {
+        change: (key: string, fn: (r: CallRecord) => void) => Promise<CallRecord | undefined>;
+      };
+      const real = c.change.bind(c);
+      let n = 0;
+      c.change = (key, fn) => {
+        n++;
+        // Calls: 1 claim, 2 dial_submitted, 3 the create-result write.
+        if (n === 3) return Promise.reject(new Error("PRIVATE storage failure"));
+        return real(key, fn);
+      };
+      await (instance as CallCoordinator).alarm();
+      expect(n).toBeGreaterThanOrEqual(3);
+      expect(await state.storage.get("active")).toBe("a".repeat(64));
+    });
+  } finally {
+    console.log = orig;
+  }
+  const r = await read(s);
+  expect(r?.stage).toBe("dial_submitted");
+  expect(r?.outcome).toBeUndefined();
+  expect(r?.claimed).toBe(true);
+  expect(r?.tokenHash).toBeDefined();
+  const line = lines.find((l) => l.includes("call_create_result_write_failed"))!;
+  expect(Object.keys(JSON.parse(line)).sort()).toEqual(["event", "key", "level", "step"]);
+  expect(line).not.toMatch(/PRIVATE|2025550124/);
+  // The alarm routes the record to the monitor once the deadline passes; no second POST.
+  await runInDurableObject(s, async (instance, state) => {
+    await state.storage.put("call:" + "a".repeat(64), { ...r, deadline: Date.now() - 1 });
+    await (instance as CallCoordinator).alarm();
+  });
+  expect((await read(s))?.outcome).not.toBe("not_placed");
+  fetchMock.assertNoPendingInterceptors();
+});
+it("a create-rejection finish with a bound SID still downgrades to unknown", async () => {
+  const s = stub();
+  await seed(s, { ...record(), sid: "CA" + "1".repeat(32), stage: "dial_submitted" });
+  await runInDurableObject(s, async (instance) => {
+    await (
+      instance as unknown as {
+        finish: (...a: unknown[]) => Promise<void>;
+      }
+    ).finish("a".repeat(64), "not_placed", "No call placed.", undefined, "dial", {
+      createRejected: true,
+    });
+  });
+  const r = await read(s);
+  expect(r?.stage).toBe("terminal");
+  expect(r?.outcome).toBe("unknown");
+  expect(r?.reason).toBeUndefined();
 });
 it("dials when the audio is 5 minutes old (too old control)", async () => {
   const s = stub();

@@ -29,6 +29,10 @@ const requestSchema = z.object({
 const MAX_LOOPED_AUDIO_SECONDS = 80;
 // First status check after dialing: ring Timeout 60 s + TimeLimit 250 s + 60 s margin.
 const MONITOR_AFTER_DIAL_MS = 370000;
+/** How long a served audio link stays valid after the request arrived. */
+const MEDIA_TTL_MS = 900000;
+/** Time the call itself needs the media: 60 s ring, 59 s detection, pause and fetch. */
+const DIAL_MEDIA_MARGIN_MS = 180000;
 const terminalStatuses = ["completed", "busy", "failed", "no-answer", "canceled"];
 /** Deployment-scoped durable owner of admission, paid-stage claims and call results. */
 export class CallCoordinator {
@@ -78,7 +82,7 @@ export class CallCoordinator {
         r.stage === "terminal" ||
         !r.mediaToken ||
         r.mediaToken !== u.searchParams.get("token") ||
-        Date.now() > r.receivedAt + 900000 ||
+        Date.now() > r.receivedAt + MEDIA_TTL_MS ||
         !r.audioKey
       )
         return new Response(null, { status: 404 });
@@ -359,8 +363,19 @@ export class CallCoordinator {
     } else if (r.step === "dial") {
       // Durable submitted state exists before POST; a callback can bind SID immediately.
       let mayDial = false;
+      let tooOld = false;
       await this.change(r.key, (current) => {
         mayDial = false;
+        tooOld = false;
+        if (
+          current.stage !== "terminal" &&
+          current.generation === r.generation &&
+          Date.now() <= current.deadline &&
+          Date.now() > current.receivedAt + MEDIA_TTL_MS - DIAL_MEDIA_MARGIN_MS
+        ) {
+          tooOld = true;
+          return;
+        }
         if (
           current.stage === "terminal" ||
           current.generation !== r.generation ||
@@ -371,6 +386,16 @@ export class CallCoordinator {
         current.token = undefined;
         mayDial = true;
       });
+      if (tooOld) {
+        await this.finish(
+          r.key,
+          "not_placed",
+          "No call placed: the message got too old to play. Resend if still needed.",
+          undefined,
+          "dial",
+        );
+        return;
+      }
       if (!mayDial) return;
       const base = c.CALL_PUBLIC_ORIGIN.replace(/\/$/, "");
       const query = `?key=${r.key}&token=${r.token}`;

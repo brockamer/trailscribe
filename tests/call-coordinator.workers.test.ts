@@ -165,6 +165,51 @@ it("does not retry an ambiguous create request on a repeated alarm", async () =>
   expect((await read(s))?.sid).toBeUndefined();
   fetchMock.assertNoPendingInterceptors();
 });
+it("does not dial when the audio is too old to play", async () => {
+  const s = stub();
+  await seed(s, {
+    ...record(),
+    claimed: false,
+    stage: "audio_ready",
+    receivedAt: Date.now() - 13 * 60000,
+    deadline: Date.now() + 30000,
+  });
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  await runInDurableObject(s, async (instance, state) => {
+    await (instance as CallCoordinator).alarm();
+    expect(await state.storage.get("active")).toBeUndefined();
+  });
+  const r = await read(s);
+  expect(r?.outcome).toBe("not_placed");
+  expect(r?.failedStep).toBe("dial");
+  expect(r?.reason).toBe(
+    "No call placed: the message got too old to play. Resend if still needed.",
+  );
+  expect(r?.sid).toBeUndefined();
+  fetchMock.assertNoPendingInterceptors();
+});
+it("dials when the audio is 5 minutes old (too old control)", async () => {
+  const s = stub();
+  await seed(s, {
+    ...record(),
+    claimed: false,
+    stage: "audio_ready",
+    receivedAt: Date.now() - 5 * 60000,
+    deadline: Date.now() + 30000,
+  });
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  fetchMock
+    .get("https://api.twilio.com")
+    .intercept({ path: "/2010-04-01/Accounts/AC" + "0".repeat(32) + "/Calls.json", method: "POST" })
+    .reply(201, { sid: "CA" + "1".repeat(32) });
+  await runInDurableObject(s, async (instance) => {
+    await (instance as CallCoordinator).alarm();
+  });
+  expect((await read(s))?.sid).toBe("CA" + "1".repeat(32));
+  fetchMock.assertNoPendingInterceptors();
+});
 it("expired preparation frees the active slot without a provider request", async () => {
   const s = stub();
   await seed(s, { ...record(), stage: "preparing_audio", step: "audio", deadline: Date.now() - 1 });

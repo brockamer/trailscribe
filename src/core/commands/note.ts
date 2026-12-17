@@ -1,6 +1,6 @@
 import type { CommandResult, ParsedCommand } from "../types.js";
 import type { OrchestratorContext } from "../orchestrator.js";
-import { readOpenSessionStart } from "../tracking.js";
+import { readOpenSession } from "../tracking.js";
 import { appendTrackNote, TRACK_NOTES_MAX } from "../track-notes.js";
 import { recordTransaction } from "../ledger.js";
 import { log } from "../../adapters/logging/worker-logs.js";
@@ -21,15 +21,17 @@ export async function handleNote(
 ): Promise<CommandResult> {
   const { env, imei, idemKey } = ctx;
   const sentAt = ctx.timeStamp ?? Date.now();
-  const startedAt = await readOpenSessionStart(env, imei);
+  const open = await readOpenSession(env, imei);
 
   let body = NO_TRACK;
-  if (startedAt !== null) {
-    const res = await appendTrackNote(env, imei, startedAt, {
-      id: idemKey,
-      sentAt,
-      text: cmd.text,
-    });
+  if (open !== null) {
+    const res = await appendTrackNote(
+      env,
+      imei,
+      open.startedAt,
+      { id: idemKey, sentAt, text: cmd.text },
+      open.floor,
+    );
     switch (res.status) {
       case "stored":
       case "duplicate":

@@ -56,6 +56,16 @@ describe("track notes store (#300)", () => {
     expect((await readTrackNotes(env, IMEI)).notes).toHaveLength(1);
   });
 
+  test("entries kept by a lower floor do not fill the new session or its count (#342)", async () => {
+    await fill(12);
+    // A new session opens 13 min after S; the floor keeps the earlier outing's 12.
+    const S2 = S + 13 * 60_000;
+    expect(
+      await appendTrackNote(env, IMEI, S2, { id: "m1", sentAt: S2 + 60_000, text: "new" }, S),
+    ).toEqual({ status: "stored", count: 1 });
+    expect((await readTrackNotes(env, IMEI)).notes).toHaveLength(13);
+  });
+
   test("13th note is full and not stored", async () => {
     await fill(12);
     expect(await appendTrackNote(env, IMEI, S, n("k13", 13, "x"))).toEqual({ status: "full" });

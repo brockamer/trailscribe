@@ -47,7 +47,45 @@ export interface TrackStartRecord {
 export interface RecordStartResult {
   status: "recorded" | "unchanged" | "ignored";
   /** Why a Start was ignored. */
-  reason?: "same_as_stop" | "older_than_open";
+  reason?: "same_as_stop" | "older_than_open" | "older_than_stop";
+}
+
+/**
+ * `track_last_stop:<imei>` (#342): the last Stop that closed a session, kept 24h
+ * so a same-timestamp Start that arrives after the Stop finished and cleared
+ * `track_start` is still recognised as spurious. `startedAt` is the session the
+ * Stop closed; it lowers the notes prune floor while that outing's Stop may
+ * still be retried.
+ */
+interface LastStopRecord {
+  closedAt: number;
+  startedAt: number;
+}
+const trackLastStopKey = (imei: string): string => `track_last_stop:${imei}`;
+const TRACK_WINDOW_TTL_SECONDS = 60 * 60 * 24 * 6;
+const trackWindowKey = (idemKey: string): string => `track_window:${idemKey}`;
+
+/** Read the last-stop tombstone, or null. */
+export async function readLastStop(env: Env, imei: string): Promise<LastStopRecord | null> {
+  return getJSON<LastStopRecord>(env.TS_TRACKS, trackLastStopKey(imei));
+}
+
+/**
+ * Write the last-stop tombstone (#342). A Stop writes it when it stamps, before
+ * anything is cleared, so a same-timestamp Start can see it.
+ */
+export async function writeLastStop(
+  env: Env,
+  imei: string,
+  closedAt: number,
+  startedAt: number,
+): Promise<void> {
+  await putJSON(
+    env.TS_TRACKS,
+    trackLastStopKey(imei),
+    { closedAt, startedAt },
+    { expirationTtl: TRACK_START_TTL_SECONDS },
+  );
 }
 
 interface TrackIntervalRecord {
@@ -72,9 +110,11 @@ const trackEventsKey = (imei: string): string => `track_events:${imei}`;
  * Reads the existing record first (#342) because Start and Stop can arrive
  * out of order. Returns a status:
  * - `ignored` when the record is stamped stopped at exactly this Start's
- *   timestamp (`same_as_stop`: a Stop and Start with one device timestamp, Stop
- *   landed first, so the Start is spurious), or when an OPEN record is already
- *   newer (`older_than_open`: an older Start arriving late). Nothing is written.
+ *   timestamp, or the last-stop tombstone has it as `closedAt` (`same_as_stop`:
+ *   a Stop and Start with one device timestamp, Stop landed first, so the Start
+ *   is spurious); when an OPEN record is already newer (`older_than_open`); or
+ *   when it predates a stamped record's stop time (`older_than_stop`). In each
+ *   case an older Start arrived late. Nothing is written.
  * - `unchanged` for a re-delivery of the Start already recorded.
  * - `recorded` otherwise: a fresh `{startedAt}` (so a new Start reopens the
  *   session after a Stop stamped the old one, #300). An open record being
@@ -98,6 +138,15 @@ export async function recordSessionStart(
     if (existing.stoppedAt === undefined && existing.startedAt > startedAt) {
       return { status: "ignored", reason: "older_than_open" };
     }
+    if (existing.stoppedAt !== undefined && startedAt < existing.stoppedAt) {
+      return { status: "ignored", reason: "older_than_stop" };
+    }
+  }
+  // The Stop already finished and cleared the record: its tombstone still
+  // identifies a same-timestamp Start as spurious.
+  const lastStop = await readLastStop(env, imei);
+  if (lastStop && lastStop.closedAt === startedAt) {
+    return { status: "ignored", reason: "same_as_stop" };
   }
   const record: TrackStartRecord =
     existing && existing.stoppedAt === undefined
@@ -124,6 +173,28 @@ export async function readOpenSessionStart(env: Env, imei: string): Promise<numb
 }
 
 /**
+ * The open session's start plus the prune floor for its notes (#342): the
+ * lowest start of an outing whose Stop may still arrive (`previousStartedAt`,
+ * or the session the last Stop closed). A `!note` or `!post` in the new session
+ * prunes below the floor only, so a late Stop still finds the earlier outing's
+ * entries. Null when no session is open.
+ */
+export async function readOpenSession(
+  env: Env,
+  imei: string,
+): Promise<{ startedAt: number; floor: number } | null> {
+  const rec = await readSessionStart(env, imei);
+  if (!rec || rec.stoppedAt !== undefined) return null;
+  const lastStop = await readLastStop(env, imei);
+  const floor = Math.min(
+    rec.startedAt,
+    rec.previousStartedAt ?? Infinity,
+    lastStop?.startedAt ?? Infinity,
+  );
+  return { startedAt: rec.startedAt, floor };
+}
+
+/**
  * Best-effort (#300): when a session is open, append the post to its notes
  * (idempotent by id). Never throws; a failure logs `track_post_record_failed`.
  */
@@ -133,9 +204,9 @@ export async function recordPostForOpenTrack(
   post: TrackPostEntry,
 ): Promise<void> {
   try {
-    const startedAt = await readOpenSessionStart(env, imei);
-    if (startedAt === null) return;
-    await appendTrackPost(env, imei, startedAt, post);
+    const open = await readOpenSession(env, imei);
+    if (open === null) return;
+    await appendTrackPost(env, imei, open.startedAt, post, open.floor);
   } catch (err) {
     log({
       event: "track_post_record_failed",
@@ -174,12 +245,14 @@ export async function markSessionStopped(
   if (!current || current.startedAt !== record.startedAt) return false;
   // Already stamped for this session (a retried Stop): nothing changed.
   if (current.stoppedAt !== undefined) return true;
-  await putJSON(
-    env.TS_TRACKS,
-    trackStartKey(imei),
-    { startedAt: record.startedAt, stoppedAt },
-    { expirationTtl: TRACK_START_TTL_SECONDS },
-  );
+  // Keep previousStartedAt: a Stop that retires a spurious Start and is then
+  // refused must still leave the earlier outing's lower bound for a later Stop.
+  const stamped: TrackStartRecord = { startedAt: record.startedAt, stoppedAt };
+  if (current.previousStartedAt !== undefined)
+    stamped.previousStartedAt = current.previousStartedAt;
+  await putJSON(env.TS_TRACKS, trackStartKey(imei), stamped, {
+    expirationTtl: TRACK_START_TTL_SECONDS,
+  });
   return true;
 }
 
@@ -190,22 +263,6 @@ export async function markSessionStopped(
  */
 export async function clearSessionStart(env: Env, imei: string): Promise<void> {
   await env.TS_TRACKS.delete(trackStartKey(imei));
-}
-
-/**
- * True when `track_start` still holds the session starting at `startedAt`
- * (#342). A Stop calls this before its final clears so it never deletes a
- * session that began while the Stop was running. Not atomic (KV has no
- * compare-and-set): a Start landing in the one round trip between this read
- * and the delete is still lost; #153 is the durable fix.
- */
-export async function isSessionCurrent(
-  env: Env,
-  imei: string,
-  startedAt: number,
-): Promise<boolean> {
-  const rec = await readSessionStart(env, imei);
-  return rec !== null && rec.startedAt === startedAt;
 }
 
 /**
@@ -243,6 +300,28 @@ type StopWindow =
       currentStartedAt: number;
     }
   | { kind: "stale"; currentStartedAt: number };
+
+/**
+ * The Stop's window, resolved once and stored under its own key (#342):
+ * `track_window:<idemKey>` in TS_IDEMPOTENCY, 6 days, outliving Garmin's 5-day
+ * retries. It is a separate key because the `idem:<key>` record is seeded by
+ * the webhook milliseconds earlier, and KV allows about one write per second
+ * per key (#259). A retry, even after a Start landed in between, reuses it.
+ */
+async function readOrResolveStopWindow(
+  env: Env,
+  imei: string,
+  idemKey: string,
+  closedAt: number,
+): Promise<StopWindow> {
+  const stored = await getJSON<StopWindow>(env.TS_IDEMPOTENCY, trackWindowKey(idemKey));
+  if (stored) return stored;
+  const window = await resolveStopWindow(env, imei, idemKey, closedAt);
+  await putJSON(env.TS_IDEMPOTENCY, trackWindowKey(idemKey), window, {
+    expirationTtl: TRACK_WINDOW_TTL_SECONDS,
+  });
+  return window;
+}
 
 /** Decide which session a Stop at `closedAt` closes; see handleStopTrack. */
 async function resolveStopWindow(
@@ -505,9 +584,7 @@ export async function handleStopTrack(
     // the window it first resolved, not judge itself against the new session.
     // The window decides which session this Stop closes; everything below
     // (MapShare window, notes, stamp, clears) acts on that session only.
-    const window = await withCheckpoint(env, idemKey, "track_window", () =>
-      resolveStopWindow(env, event.imei, idemKey, closedAt),
-    );
+    const window = await readOrResolveStopWindow(env, event.imei, idemKey, closedAt);
     if (window.kind === "stale") {
       // A Stop that predates the open session and has no earlier session to
       // close: say nothing and touch nothing. The new session stays open.
@@ -519,12 +596,36 @@ export async function handleStopTrack(
     // Stop that closes the previous outing leaves the new session open, and
     // when the Stop shares the new Start's timestamp that Start is the
     // spurious one, so it is stamped (and later cleared) instead.
-    const stampStartedAt =
-      window.kind === "current"
-        ? window.startedAt
-        : window.kind === "previous" && window.retireCurrent
-          ? window.currentStartedAt
-          : null;
+    // A Start with this Stop's own timestamp that landed after the window was
+    // resolved (record `{closedAt, previousStartedAt: window.startedAt}`) is
+    // the spurious one: retire it instead of the session it replaced.
+    const isRetired = (rec: TrackStartRecord | null): boolean =>
+      window.kind === "current" &&
+      rec !== null &&
+      rec.startedAt === closedAt &&
+      rec.previousStartedAt === window.startedAt;
+    let stampStartedAt: number | null = null;
+    if (window.kind === "previous" && window.retireCurrent) {
+      stampStartedAt = window.currentStartedAt;
+    } else if (window.kind === "current") {
+      const rec = await readSessionStart(env, event.imei);
+      stampStartedAt = isRetired(rec) ? closedAt : window.startedAt;
+    }
+    if (window.kind === "current" || window.kind === "previous") {
+      // Written before any clear so a same-timestamp Start that arrives after
+      // this Stop finished can still see it (recordSessionStart). Best-effort.
+      try {
+        await writeLastStop(env, event.imei, closedAt, window.startedAt);
+      } catch (err) {
+        log({
+          event: "track_last_stop_write_failed",
+          level: "warn",
+          imei: event.imei,
+          idemKey,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
     if (stampStartedAt !== null) {
       try {
         const stamped = await markSessionStopped(
@@ -872,51 +973,62 @@ export async function handleStopTrack(
     // notes. previous (real new outing open): keep the new session and its
     // notes, and only forget `previousStartedAt` so a second stale Stop cannot
     // post this outing twice.
-    const clearStartedAt =
-      window.kind === "current"
-        ? window.startedAt
-        : window.kind === "previous" && window.retireCurrent
-          ? window.currentStartedAt
-          : null;
-    if (clearStartedAt !== null) {
-      if (await isSessionCurrent(env, event.imei, clearStartedAt)) {
-        await clearSessionStart(env, event.imei);
-        // Best-effort: the success reply is already sent, so a failure here
-        // must never throw (a re-run would send a second reply). The 24h TTL
-        // and the next session's startedAt prune are the backstop.
-        try {
-          await clearTrackNotes(env, event.imei);
-        } catch (err) {
-          log({
-            event: "track_notes_clear_failed",
-            level: "warn",
-            imei: event.imei,
-            idemKey,
-            error: err instanceof Error ? err.message : String(err),
-          });
+    // Best-effort throughout (#342): the success reply is already sent, so a
+    // throw here would leave `publish_track` incomplete and a re-delivery would
+    // send the SMS again. The 24h TTLs and the next session's prune are the
+    // backstop.
+    try {
+      const rec = await readSessionStart(env, event.imei);
+      if (window.kind === "previous" && !window.retireCurrent) {
+        await dropPreviousStart(env, event.imei, window.currentStartedAt);
+        // The tombstone's startedAt lowered the notes floor for a retry; the
+        // outing is done, so let the next append prune its entries.
+        const last = await readLastStop(env, event.imei);
+        if (last && last.closedAt === closedAt) {
+          await env.TS_TRACKS.delete(trackLastStopKey(event.imei));
         }
       } else {
-        log({
-          event: "track_session_changed_during_stop",
-          level: "info",
-          imei: event.imei,
-          idemKey,
-          closedStartedAt: clearStartedAt,
-          phase: "clear",
-        });
+        const mine =
+          window.kind === "previous"
+            ? rec !== null && rec.startedAt === window.currentStartedAt
+            : rec !== null && (rec.startedAt === window.startedAt || isRetired(rec));
+        if (mine) {
+          await clearSessionStart(env, event.imei);
+          try {
+            await clearTrackNotes(env, event.imei);
+          } catch (err) {
+            log({
+              event: "track_notes_clear_failed",
+              level: "warn",
+              imei: event.imei,
+              idemKey,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        } else {
+          log({
+            event: "track_session_changed_during_stop",
+            level: "info",
+            imei: event.imei,
+            idemKey,
+            closedStartedAt: window.startedAt,
+            phase: "clear",
+          });
+          // A newer session replaced this one and remembers it as `previous`:
+          // forget the pointer so a later stale Stop cannot post it again.
+          if (rec && rec.previousStartedAt === window.startedAt) {
+            await dropPreviousStart(env, event.imei, rec.startedAt);
+          }
+        }
       }
-    } else if (window.kind === "previous") {
-      try {
-        await dropPreviousStart(env, event.imei, window.currentStartedAt);
-      } catch (err) {
-        log({
-          event: "track_previous_drop_failed",
-          level: "warn",
-          imei: event.imei,
-          idemKey,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      }
+    } catch (err) {
+      log({
+        event: "track_cleanup_failed",
+        level: "warn",
+        imei: event.imei,
+        idemKey,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
     return { sessionId, journalUrl };
   });

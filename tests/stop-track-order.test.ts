@@ -202,15 +202,13 @@ describe("Stop and Start out of order (#342)", () => {
     expect(await readOpenSessionStart(env, IMEI)).toBeNull();
   });
 
-  test("identical timestamp, Stop first and it finished: the late Start opens a session (known residual, #153)", async () => {
-    // Once the Stop has posted and cleared the record there is nothing left to
-    // tell the Start it is spurious, and no new key is invented for it. This
-    // pins the current behaviour; the next real Stop or the 24h TTL clears it.
+  test("identical timestamp, Stop first and it finished: the late Start is ignored via the last-stop tombstone", async () => {
     await deliver([start(T0)]);
     await deliver([stop(T)]);
     expect(await readSessionStart(env, IMEI)).toBeNull();
     await deliver([start(T)]);
-    expect(await readOpenSessionStart(env, IMEI)).toBe(T);
+    expect(logged("track_session_start_ignored").at(-1)?.reason).toBe("same_as_stop");
+    expect(await readOpenSessionStart(env, IMEI)).toBeNull();
   });
 
   test("a Start landing during a running Stop keeps the new session and its notes", async () => {
@@ -233,6 +231,54 @@ describe("Stop and Start out of order (#342)", () => {
     expect((await readTrackNotes(env, IMEI)).notes.map((n) => n.text)).toEqual(["next outing"]);
     await deliver([note(T + 60_000, "and more")]);
     expect((await readTrackNotes(env, IMEI)).notes).toHaveLength(2);
+  });
+
+  test("a !note in the new session does not prune the previous outing's notes before a late Stop", async () => {
+    await deliver([start(T0)]);
+    await deliver([note(T - 120_000, "old")]);
+    await deliver([start(T + 15_000)]);
+    await deliver([note(T + 30_000, "new")]);
+    await deliver([stop(T)]);
+
+    expect(narrativeSpy.mock.calls[0][0].notes?.map((n) => n.text)).toEqual(["old"]);
+    expect((await readTrackNotes(env, IMEI)).notes.map((n) => n.text)).toContain("new");
+  });
+
+  test("retry variant: Stop throws after stamping, Start and !note follow, the retry still posts the old notes", async () => {
+    await deliver([start(T0)]);
+    await deliver([note(T - 120_000, "old")]);
+    fetchSpy.mockRejectedValueOnce(new Error("mapshare down"));
+    await expect(handleStopTrack(stop(T), env, "idem-342-notes")).rejects.toThrow();
+    await deliver([start(T + 15_000)]);
+    await deliver([note(T + 30_000, "new")]);
+    await handleStopTrack(stop(T), env, "idem-342-notes");
+
+    expect(narrativeSpy.mock.calls[0][0].notes?.map((n) => n.text)).toEqual(["old"]);
+    expect(await readOpenSessionStart(env, IMEI)).toBe(T + 15_000);
+    expect((await readTrackNotes(env, IMEI)).notes.map((n) => n.text)).toContain("new");
+  });
+
+  test("an equal-timestamp Start landing between the window resolution and the stamp is retired, not left open", async () => {
+    await deliver([start(T0)]);
+    await deliver([note(T - 120_000, "old")]);
+    const realPut = env.TS_IDEMPOTENCY.put;
+    let injected = false;
+    vi.spyOn(env.TS_IDEMPOTENCY, "put").mockImplementation(async function (
+      this: unknown,
+      ...args: Parameters<KVNamespace["put"]>
+    ) {
+      await realPut.apply(env.TS_IDEMPOTENCY, args);
+      if (!injected && String(args[0]).startsWith("track_window:")) {
+        injected = true;
+        await recordSessionStart(env, IMEI, T);
+      }
+    } as never);
+    await deliver([stop(T)]);
+
+    expect(injected).toBe(true);
+    expect(sentReplies().some((r) => /^Track posted: /.test(r))).toBe(true);
+    expect(await readSessionStart(env, IMEI)).toBeNull();
+    expect((await readTrackNotes(env, IMEI)).notes).toEqual([]);
   });
 
   test("a retried Stop reuses the checkpointed window even though a Start landed in between", async () => {
@@ -292,5 +338,96 @@ describe("recordSessionStart (#342)", () => {
     );
     await recordSessionStart(env, IMEI, T);
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T });
+  });
+
+  test("a Start older than a stamped record's stop time is ignored", async () => {
+    await env.TS_TRACKS.put(`track_start:${IMEI}`, JSON.stringify({ startedAt: T0, stoppedAt: T }));
+    const res = await recordSessionStart(env, IMEI, T - 1000);
+    expect(res.status).toBe("ignored");
+    expect(await readOpenSessionStart(env, IMEI)).toBeNull();
+  });
+});
+
+describe("Stop window storage and cleanup (#342 review)", () => {
+  test("the Stop does no idem-record write between the seed and the first MapShare fetch", async () => {
+    await deliver([start(T0)]);
+    const idemPuts: string[] = [];
+    const realPut = env.TS_IDEMPOTENCY.put;
+    vi.spyOn(env.TS_IDEMPOTENCY, "put").mockImplementation(async function (
+      this: unknown,
+      ...args: Parameters<KVNamespace["put"]>
+    ) {
+      idemPuts.push(String(args[0]));
+      await realPut.apply(env.TS_IDEMPOTENCY, args);
+    } as never);
+    let putsAtFetch = -1;
+    fetchSpy.mockImplementation(async () => {
+      putsAtFetch = idemPuts.filter((k) => k.startsWith("idem:")).length;
+      return FIXTURE_KML;
+    });
+    await deliver([stop(T)]);
+    // Only the webhook's own seed write precedes the fetch (KV allows about one
+    // write per second per key).
+    expect(putsAtFetch).toBe(1);
+  });
+
+  test("a Stop that retires the spurious Start and is refused keeps the lower bound for a later Stop", async () => {
+    fetchSpy.mockResolvedValueOnce(EMPTY_KML);
+    await deliver([start(T0)]);
+    await deliver([start(T)]);
+    await deliver([stop(T)]);
+    expect(sentReplies()[0]).toMatch(/no breadcrumbs/);
+    expect(await readOpenSessionStart(env, IMEI)).toBeNull();
+
+    await deliver([stop(T - 60_000)]);
+    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T - 60_000);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("a Start landing mid-Stop (distinct timestamp) then a stale Stop posts the outing once", async () => {
+    await deliver([start(T0)]);
+    const realPut = env.TS_IDEMPOTENCY.put;
+    let injected = false;
+    vi.spyOn(env.TS_IDEMPOTENCY, "put").mockImplementation(async function (
+      this: unknown,
+      ...args: Parameters<KVNamespace["put"]>
+    ) {
+      await realPut.apply(env.TS_IDEMPOTENCY, args);
+      if (!injected && String(args[0]).startsWith("track_window:")) {
+        injected = true;
+        await recordSessionStart(env, IMEI, T + 15_000);
+      }
+    } as never);
+    await deliver([stop(T)]);
+    expect(injected).toBe(true);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    expect(await readOpenSessionStart(env, IMEI)).toBe(T + 15_000);
+
+    await deliver([stop(T - 1000)]);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("a failing cleanup read after the success reply does not make a re-delivery resend the SMS", async () => {
+    await recordSessionStart(env, IMEI, T0);
+    const realGet = env.TS_TRACKS.get;
+    let failed = false;
+    vi.spyOn(env.TS_TRACKS, "get").mockImplementation(async function (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      if (
+        !failed &&
+        vi.mocked(sendReply).mock.calls.length > 0 &&
+        args[0] === `track_start:${IMEI}`
+      ) {
+        failed = true;
+        throw new Error("kv read failed");
+      }
+      return (realGet as (...a: unknown[]) => unknown).apply(env.TS_TRACKS, args);
+    } as never);
+    await handleStopTrack(stop(T), env, "idem-342-cleanup");
+    await handleStopTrack(stop(T), env, "idem-342-cleanup");
+    expect(failed).toBe(true);
+    expect(sentReplies().filter((r) => /^Track posted: /.test(r))).toHaveLength(1);
   });
 });

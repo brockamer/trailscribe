@@ -65,6 +65,8 @@ export interface CallRecord extends CallRequest {
   deadline: number;
   day: string;
   reservation: number;
+  /** Microdollars currently held in reserved:<day> for this call. */
+  held?: number;
   tokenReservation?: number;
   priceCheckAt?: number;
   priceChecks?: number;

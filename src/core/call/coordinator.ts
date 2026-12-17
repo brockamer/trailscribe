@@ -323,6 +323,7 @@ export class CallCoordinator {
           return false;
         await tx.put("reserved:" + r.day, used + reserve);
         current.reservation = reserve;
+        current.held = reserve;
         current.tokenReservation = inputBound + 3000;
         current.quote = quote;
         current.number = quote.e164;
@@ -738,9 +739,12 @@ export class CallCoordinator {
       if (!current) return;
       const totals = usageTotals(current);
       const old = current.accounted ?? blank();
+      const held = current.held ?? current.reservation;
+      const target = current.reservation > 0 ? Math.ceil(totals.estimateUsd * 1e6 - 1e-6) : held;
       if (
         (Object.keys(totals) as (keyof CallTotals)[]).every((k) => totals[k] === old[k]) &&
-        current.accounted
+        current.accounted &&
+        held === target
       )
         return;
       for (const period of [r.day, r.day.slice(0, 7)]) {
@@ -750,6 +754,18 @@ export class CallCoordinator {
         await tx.put("totals:" + period, aggregate);
       }
       current.accounted = totals;
+      if (current.reservation > 0) {
+        if (target !== held) {
+          const used = (await tx.get<number>("reserved:" + r.day)) ?? 0;
+          const next = used + target - held;
+          if (next < 0)
+            console.log(
+              JSON.stringify({ event: "call_reserved_clamped", level: "warn", day: r.day, next }),
+            );
+          await tx.put("reserved:" + r.day, Math.max(0, next));
+        }
+        current.held = target;
+      }
       await tx.put("call:" + r.key, current);
     });
   }

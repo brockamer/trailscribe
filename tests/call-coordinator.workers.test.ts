@@ -670,7 +670,9 @@ it("accounting writes nothing when usage is unchanged and updates both aggregate
       instance,
     );
     await account(r);
-    expect(puts.length).toBe(3);
+    // Two totals keys, the reservation release, and the record itself.
+    expect(puts.length).toBe(4);
+    expect(puts).toContain("reserved:" + r.day);
     puts.length = 0;
     await account(r);
     expect(puts).toEqual([]);
@@ -764,4 +766,57 @@ it("downgrade control: stage audio_ready keeps a pre-dial outcome", async () => 
   const { r, lines } = await expiredPreDial({ stage: "audio_ready" });
   expect(r?.outcome).toBe("preparation_uncertain");
   expect(lines.some((l) => l.includes("call_outcome_downgraded"))).toBe(false);
+});
+async function reservedAfterAlarm(extra: Partial<CallRecord>, alarms = 1) {
+  const s = stub();
+  const r = { ...record(), stage: "terminal" as const, held: 900000, ...extra };
+  await seed(s, r);
+  await runInDurableObject(s, async (_i, state) => {
+    await state.storage.put("reserved:" + r.day, 900000);
+  });
+  for (let i = 0; i < alarms; i++)
+    await runInDurableObject(s, async (instance) => {
+      await (instance as CallCoordinator).alarm();
+    });
+  return runInDurableObject(s, async (_i, state) => state.storage.get<number>("reserved:" + r.day));
+}
+const paidScript = { script: { estimateUsd: 0.03, source: "estimate" as const } };
+it("reservation is released to the measured cost once, and not twice", async () => {
+  const notPlaced = {
+    outcome: "not_placed" as const,
+    failedStep: "script" as const,
+    costs: paidScript,
+  };
+  expect(await reservedAfterAlarm(notPlaced)).toBe(30000);
+  expect(await reservedAfterAlarm(notPlaced, 2)).toBe(30000);
+});
+it("reservation is kept for an unknown outcome", async () => {
+  expect(await reservedAfterAlarm({ outcome: "unknown", costs: paidScript })).toBe(900000);
+});
+it("an already-accounted record with unchanged totals still releases its reservation", async () => {
+  const s = stub();
+  const r = {
+    ...record(),
+    stage: "terminal" as const,
+    outcome: "sequence_finished" as const,
+    held: 900000,
+  };
+  await seed(s, r);
+  await runInDurableObject(s, async (instance, state) => {
+    await state.storage.put("reserved:" + r.day, 900000);
+    const account = (instance as unknown as { account(r: CallRecord): Promise<void> }).account.bind(
+      instance,
+    );
+    await account(r);
+    await state.storage.put("reserved:" + r.day, 0);
+    const cur = (await state.storage.get<CallRecord>("call:" + r.key))!;
+    // Totals match, but the hold is stale: the release must still run.
+    cur.held = 900000;
+    await state.storage.put("call:" + r.key, cur);
+    await state.storage.put("reserved:" + r.day, 900000);
+    await account(r);
+    expect(await state.storage.get<number>("reserved:" + r.day)).toBe(0);
+    await account(r);
+    expect(await state.storage.get<number>("reserved:" + r.day)).toBe(0);
+  });
 });

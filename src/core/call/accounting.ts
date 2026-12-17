@@ -11,7 +11,10 @@ export function usageTotals(r: CallRecord): CallTotals {
   const costs = Object.values(r.costs);
   const uncertain =
     r.stage !== "terminal" ||
-    ["unknown", "preparation_uncertain", "failed", "not_placed"].includes(r.outcome ?? "");
+    ["unknown", "preparation_uncertain"].includes(r.outcome ?? "") ||
+    (r.outcome === "not_placed" &&
+      (r.failedStep === "script" || r.failedStep === "audio") &&
+      !r.costs[r.failedStep]);
   const hasCall = !!(r.sid || r.hadCallSid);
   const measured = costs.reduce((s, x) => s + (x.actualUsd ?? x.estimateUsd), 0);
   const telephone =

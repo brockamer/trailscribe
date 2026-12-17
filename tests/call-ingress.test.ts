@@ -2,6 +2,7 @@ import { it, expect, vi, afterEach } from "vitest";
 import { makeApp } from "../src/app.js";
 import { makeTestEnv, kvSize } from "./helpers/env.js";
 import { callBindings } from "./helpers/call.js";
+import { sendReply } from "../src/adapters/outbound/garmin-ipc-inbound.js";
 import type { Env } from "../src/env.js";
 import fixture from "./fixtures/garmin/free-text-ping.json";
 vi.mock("../src/adapters/outbound/garmin-ipc-inbound.js", () => ({
@@ -103,7 +104,7 @@ it("still logs ordinary command text", async () => {
   );
   expect(JSON.stringify(log.mock.calls)).toContain("!post hello");
 });
-it("does not admit a call refused while disabled when redelivered after enabling", async () => {
+async function disabledThenEnabled(failFirstSend: boolean) {
   const fetch = vi.fn().mockResolvedValue(Response.json({ accepted: true }));
   const env = makeTestEnv({ CALL_ENABLED: "false" });
   const body = structuredClone(fixture);
@@ -121,7 +122,14 @@ it("does not admit a call refused while disabled when redelivered after enabling
       },
       env as Env,
     );
+  const send = vi.mocked(sendReply);
+  send.mockClear();
+  if (failFirstSend) send.mockRejectedValueOnce(new Error("send down"));
   await post();
+  const afterFirst = send.mock.calls.length;
+  const firstText = JSON.stringify(send.mock.calls);
+  if (!failFirstSend) await post();
+  const afterSecond = send.mock.calls.length;
   Object.assign(env, callBindings(), {
     CALL_ENABLED: "true",
     TS_CALL_AUDIO: {} as R2Bucket,
@@ -132,14 +140,28 @@ it("does not admit a call refused while disabled when redelivered after enabling
   });
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   const res = await post();
+  return { res, fetch, log, afterFirst, afterSecond, firstText };
+}
+
+it("does not admit a call refused while disabled when redelivered after enabling", async () => {
+  const { res, fetch, log, afterFirst, afterSecond, firstText } = await disabledThenEnabled(false);
   expect(res.status).toBe(200);
   expect(fetch).not.toHaveBeenCalled();
+  expect(afterFirst).toBe(1);
+  expect(firstText).toContain("Calls are not available.");
+  expect(afterSecond).toBe(1);
   const lines = log.mock.calls.map((c) => String(c[0]));
   const skipped = lines.filter((l) => l.includes("call_replay_skipped"));
   expect(skipped).toHaveLength(1);
-  expect(Object.keys(JSON.parse(skipped[0]!)).sort()).toEqual(
-    ["event", "key", "level", "ts"].filter((k) => k in JSON.parse(skipped[0]!)),
-  );
+  expect(Object.keys(JSON.parse(skipped[0]!)).sort()).toEqual(["event", "key", "level", "ts"]);
   expect(JSON.stringify(log.mock.calls)).not.toContain("PRIVATE_NOTE");
   expect(JSON.stringify(log.mock.calls)).not.toContain("2025550123");
+});
+
+it("a failed refusal send still blocks admission after enabling", async () => {
+  const { res, fetch, log } = await disabledThenEnabled(true);
+  expect(res.status).toBe(200);
+  expect(fetch).not.toHaveBeenCalled();
+  const lines = log.mock.calls.map((c) => String(c[0]));
+  expect(lines.filter((l) => l.includes("call_replay_skipped"))).toHaveLength(1);
 });

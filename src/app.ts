@@ -356,6 +356,7 @@ async function handleEvent(
     const command = parseCommand(event.freeText ?? "");
     if (env.CALL_ENABLED !== "true" || command?.type !== "call") {
       // Tombstone first, so a failed send still blocks a later admission (#340).
+      // withCheckpoint ignores the record status, so the send still runs after this.
       await markCompleted(env, key);
       await sendPagesWithCheckpoint(
         env,

@@ -37,16 +37,23 @@ export interface BudgetCheckResult {
  * `budget - (today.prompt_tokens + today.completion_tokens)` and the
  * transaction is allowed iff `remaining >= estimated`.
  *
+ * `day` (UTC, YYYY-MM-DD; default today) is read once and used for both the
+ * ledger and the call totals, so a midnight crossing cannot mix two days.
+ *
  * Reads today's totals from the daily ledger (P1-11). KV reads are cheap
  * but not free; callers should call this once per command, not per LLM call.
  */
-export async function checkBudget(env: Env, estimated: number): Promise<BudgetCheckResult> {
+export async function checkBudget(
+  env: Env,
+  estimated: number,
+  day: string = new Date().toISOString().slice(0, 10),
+): Promise<BudgetCheckResult> {
   const budget = dailyTokenBudget(env);
   if (budget === 0) {
     return { allowed: true, remaining: Number.POSITIVE_INFINITY };
   }
-  const today = await dailyTotals(env);
-  const calls = await readCallTotals(new Date().toISOString().slice(0, 10), env);
+  const today = await dailyTotals(env, day);
+  const calls = await readCallTotals(day, env);
   const used = today.prompt_tokens + today.completion_tokens + calls.tokens;
   const remaining = budget - used;
   return { allowed: remaining >= estimated, remaining };

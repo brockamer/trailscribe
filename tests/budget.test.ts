@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach } from "vitest";
+import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   checkBudget,
   BUDGET_REJECTION_MESSAGE,
@@ -96,4 +96,43 @@ test("call token reservations reduce the existing command budget", async () => {
     get: () => ({ fetch: async () => Response.json({ tokens: 700 }) }),
   } as unknown as DurableObjectNamespace;
   expect(await checkBudget(env, 400)).toEqual({ allowed: false, remaining: 300 });
+});
+
+describe("checkBudget — one UTC day", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test("an explicit day reads that day's ledger and call totals, not today's", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-16T23:59:59Z"));
+    await recordTransaction({
+      command: "post",
+      usage: { prompt_tokens: 600, completion_tokens: 300 },
+      env,
+    });
+    vi.setSystemTime(new Date("2026-12-17T00:00:01Z"));
+    const periods: string[] = [];
+    const callEnv = {
+      ...env,
+      TS_CALLS: {
+        idFromName: () => "id",
+        get: () => ({
+          fetch: async (url: string) => {
+            periods.push(new URL(url).searchParams.get("period") ?? "");
+            return new Response(JSON.stringify({ tokens: 0 }));
+          },
+        }),
+      },
+    } as unknown as Env;
+    const r = await checkBudget(callEnv, 400, "2026-12-16");
+    expect(r.allowed).toBe(false);
+    expect(r.remaining).toBe(100);
+    expect(periods).toEqual(["2026-12-16"]);
+    // Default day is today (UTC): the 12-16 spend is not counted.
+    periods.length = 0;
+    const t = await checkBudget(callEnv, 400);
+    expect(t.allowed).toBe(true);
+    expect(periods).toEqual(["2026-12-17"]);
+  });
 });

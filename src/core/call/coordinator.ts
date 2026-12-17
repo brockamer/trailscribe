@@ -307,7 +307,11 @@ export class CallCoordinator {
       const inputBound =
         new TextEncoder().encode(JSON.stringify(callScriptRequest(r.note, c, this.env))).length +
         256;
-      const budget = await checkBudget({ ...this.env, TS_CALLS: undefined }, inputBound + 3000);
+      const budget = await checkBudget(
+        { ...this.env, TS_CALLS: undefined },
+        inputBound + 3000,
+        r.day,
+      );
       const daily = (await this.state.storage.get<CallTotals>("totals:" + r.day)) ?? blank();
       if (!budget.allowed || budget.remaining - daily.tokens < inputBound + 3000)
         throw new CallNotPlaced("No call placed. " + BUDGET_REJECTION_MESSAGE);

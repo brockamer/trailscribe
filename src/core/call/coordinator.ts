@@ -181,6 +181,7 @@ export class CallCoordinator {
     await this.state.storage.transaction(async (tx) => {
       const r = await tx.get<CallRecord>("call:" + key);
       if (!r || r.stage === "terminal") return;
+      const wasUnstarted = !r.claimed && r.step === failedStep;
       const preDial = outcome === "not_placed" || outcome === "preparation_uncertain";
       const dialMayHaveHappened =
         !!r.sid ||
@@ -206,7 +207,7 @@ export class CallCoordinator {
           : outcome;
       r.reason = downgrade ? undefined : reason;
       if (failedStep) r.failedStep = failedStep;
-      if (options.stepNotStarted) r.stepNotStarted = true;
+      if (options.stepNotStarted && wasUnstarted) r.stepNotStarted = true;
       r.terminalAt = Date.now();
       r.token = undefined;
       r.tokenHash = undefined;
@@ -256,11 +257,12 @@ export class CallCoordinator {
   private async claim(
     r: CallRecord,
     timeout: number,
-    onStale?: () => void,
+    onStale?: (stale: boolean) => void,
   ): Promise<CallRecord | undefined> {
     let claimed = false;
     const result = await this.change(r.key, (current) => {
       claimed = false;
+      onStale?.(false);
       if (current.stage === "terminal" || current.claimed || current.generation !== r.generation)
         return;
       // A paid step is never claimed for a message that can no longer play.
@@ -269,7 +271,7 @@ export class CallCoordinator {
         (current.step === "script" || current.step === "audio") &&
         Date.now() > current.receivedAt + MEDIA_TTL_MS - DIAL_MEDIA_MARGIN_MS
       ) {
-        onStale();
+        onStale(true);
         return;
       }
       current.claimed = true;
@@ -313,7 +315,7 @@ export class CallCoordinator {
     const c = this.config();
     const timeout = original.step === "script" ? 90000 : original.step === "audio" ? 180000 : 30000;
     let tooOld = false;
-    const r = await this.claim(original, timeout, () => (tooOld = true));
+    const r = await this.claim(original, timeout, (stale) => (tooOld = stale));
     if (tooOld) {
       // A script or audio step is claimed once and a claimed step never returns to unclaimed,
       // so an unclaimed record here has sent no paid request for this step.
@@ -389,7 +391,13 @@ export class CallCoordinator {
       // A Durable Object has no request waitUntil: collect the alert work and settle it here.
       const pending: Promise<unknown>[] = [];
       const watch = makeProviderWatch(this.env, (p) => pending.push(p));
-      try {
+      const settleAlerts = () =>
+        settleWithin(pending, 10_000, () =>
+          console.warn(
+            JSON.stringify({ event: "call_credit_alert_wait_timeout", level: "warn", key: r.key }),
+          ),
+        );
+      {
         try {
           script = await generateCallScript(r.note, c, this.env, signal, watch);
         } catch (e) {
@@ -413,25 +421,33 @@ export class CallCoordinator {
               );
             }
           }
+          await settleAlerts();
           throw e;
         }
-      } finally {
-        await settleWithin(pending, 10_000, () =>
-          console.warn(
-            JSON.stringify({ event: "call_credit_alert_wait_timeout", level: "warn", key: r.key }),
-          ),
-        );
       }
+      // Persist the paid result first; alert work is awaited afterwards and never changes it.
       await this.advance(r, (current) => {
         current.script = script.text;
         current.costs.script = scriptCost(script.usage, c.rates);
         current.stage = "preparing_audio";
         current.step = "audio";
       });
+      await settleAlerts();
     } else if (r.step === "audio") {
       const quota = await inspectSubscription(c);
       if (quota.remainingCredits < r.script!.length * c.rates.ttsCreditsPerChar)
         throw new CallNotPlaced("No call placed: voice credits are low.");
+      // The quota lookup took time: re-check freshness before the paid synthesis.
+      if (Date.now() > r.receivedAt + MEDIA_TTL_MS - DIAL_MEDIA_MARGIN_MS) {
+        await this.finish(
+          r.key,
+          "not_placed",
+          "No call placed: the message got too old to play. Resend if still needed.",
+          undefined,
+          "audio",
+        );
+        return;
+      }
       const speech = await synthesizeOnce(r.script!, c, signal);
       const audio = ulawToWav(normalizeUlaw(speech.ulaw));
       const audioKey = "call/" + r.key + ".wav";
@@ -450,6 +466,8 @@ export class CallCoordinator {
           credits: r.script!.length * c.rates.ttsCreditsPerChar,
           source: "estimate",
         };
+        // Stored audio keeps its storage allowance in the settled cost.
+        current.costs.storage = { estimateUsd: c.rates.storageAllowanceUsd, source: "estimate" };
         current.stage = "audio_ready";
         current.step = "dial";
       });

@@ -46,7 +46,19 @@ export async function deliverCommandResult(
   // save the KV round-trip on every reply. Both callers (the Garmin request and
   // the provider callback) record the command's spend before they get here, so
   // the read sees the total including that spend.
-  const cost = appendCostSuffix(env) ? await combinedMonthlyTotals(env) : undefined;
+  let cost: Awaited<ReturnType<typeof combinedMonthlyTotals>> | undefined;
+  if (appendCostSuffix(env)) {
+    try {
+      cost = await combinedMonthlyTotals(env);
+    } catch (e) {
+      // The suffix is optional: send the reply without it. Error name only.
+      log({
+        event: "cost_suffix_unavailable",
+        level: "warn",
+        reason: e instanceof Error ? e.name : "unknown",
+      });
+    }
+  }
   const pages = buildReply({
     body: result.body,
     journalUrl: result.journalUrl,

@@ -1083,3 +1083,169 @@ it("a script step already claimed and past its deadline stays preparation_uncert
   );
   expect(reserved).toBe(900000);
 });
+function llmOk(s: string) {
+  fetchMock
+    .get("https://llm.test")
+    .intercept({ path: "/chat/completions", method: "POST" })
+    .reply(200, {
+      choices: [{ message: { content: JSON.stringify({ text: s }) }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
+    });
+}
+const llmEnv = {
+  LLM_BASE_URL: "https://llm.test",
+  LLM_API_KEY: "x",
+  LLM_MODEL: "m",
+  LLM_PROVIDER_HEADERS_JSON: "",
+};
+it("a hanging alert promise does not stop the paid script being persisted (I1)", async () => {
+  const s = stub();
+  await seed(s, {
+    ...record(),
+    claimed: false,
+    stage: "preparing_script",
+    step: "script",
+    held: 900000,
+    reservation: 900000,
+  });
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  llmOk("hello there");
+  let release!: () => void;
+  const gate = new Promise<null>((resolve) => (release = () => resolve(null)));
+  let alarm!: Promise<void>;
+  const got = await runInDurableObject(s, async (instance, state) => {
+    Object.assign((instance as unknown as { env: Env }).env, llmEnv, {
+      TS_CACHE: { get: () => gate, delete: async () => {} },
+    });
+    alarm = (instance as CallCoordinator).alarm();
+    for (let i = 0; i < 100; i++) {
+      const cur = await state.storage.get<CallRecord>("call:" + "a".repeat(64));
+      if (cur?.step === "audio") return cur;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    return undefined;
+  });
+  expect(got?.stage).toBe("preparing_audio");
+  expect(got?.script).toContain("hello there");
+  release();
+  await alarm;
+});
+it("finish does not mark a claimed record stepNotStarted (M1)", async () => {
+  const s = stub();
+  await seed(s, {
+    ...record(),
+    claimed: true,
+    stage: "preparing_script",
+    step: "script",
+  });
+  await runInDurableObject(s, async (instance) => {
+    await (instance as unknown as { finish: (...a: unknown[]) => Promise<void> }).finish(
+      "a".repeat(64),
+      "not_placed",
+      "x",
+      undefined,
+      "script",
+      { stepNotStarted: true },
+    );
+  });
+  const after = await read(s);
+  expect(after?.stage).toBe("terminal");
+  expect(after?.stepNotStarted).toBeUndefined();
+});
+it("claim resets the stale flag at the start of each attempt (M2)", async () => {
+  const s = stub();
+  await seed(s, {
+    ...record(),
+    claimed: false,
+    stage: "preparing_script",
+    step: "script",
+  });
+  const calls: boolean[] = [];
+  await runInDurableObject(s, async (instance) => {
+    const rec = await (
+      instance as unknown as { state: DurableObjectState }
+    ).state.storage.get<CallRecord>("call:" + "a".repeat(64));
+    await (instance as unknown as { claim: (...a: unknown[]) => Promise<unknown> }).claim(
+      rec,
+      1000,
+      (stale: boolean) => calls.push(stale),
+    );
+  });
+  expect(calls[0]).toBe(false);
+  expect(calls).not.toContain(true);
+});
+it("audio step re-checks freshness after the quota lookup and does not synthesize (M6)", async () => {
+  const s = stub();
+  // 11 minutes old: fresh at claim (cutoff 12 min), stale once the quota call has "taken" 2 min.
+  await seed(s, {
+    ...record(),
+    claimed: false,
+    stage: "preparing_audio",
+    step: "audio",
+    script: "hello there",
+    held: 900000,
+    reservation: 900000,
+    receivedAt: Date.now() - 11 * 60000,
+    deadline: Date.now() + 30000,
+  });
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  const eleven = fetchMock.get("https://api.elevenlabs.io");
+  let skew = 0;
+  const realNow = Date.now.bind(Date);
+  eleven.intercept({ path: "/v1/user/subscription", method: "GET" }).reply(200, () => {
+    skew = 120000;
+    return { status: "active", character_count: 0, character_limit: 10000 };
+  });
+  eleven
+    .intercept({ path: "/v1/voices/example", method: "GET" })
+    .reply(200, { voice_id: "example" });
+  eleven
+    .intercept({ path: "/v1/models", method: "GET" })
+    .reply(200, [{ model_id: "eleven_multilingual_v2", can_do_text_to_speech: true }]);
+  eleven.intercept({ path: /text-to-speech/, method: "POST" }).reply(200, "xx");
+  Date.now = () => realNow() + skew;
+  try {
+    await runInDurableObject(s, async (instance) => {
+      await (instance as CallCoordinator).alarm();
+    });
+  } finally {
+    Date.now = realNow;
+  }
+  const got = await read(s);
+  expect(got?.outcome).toBe("not_placed");
+  expect(got?.failedStep).toBe("audio");
+  expect(got?.reason).toBe(TOO_OLD);
+  expect(got?.stepNotStarted).toBeUndefined();
+  expect(fetchMock.pendingInterceptors().map((p) => String(p.path))).toEqual([
+    String(/text-to-speech/),
+  ]);
+  await fetch("https://api.elevenlabs.io/text-to-speech", { method: "POST" });
+});
+it("a completed call keeps the storage allowance in the reservation after release (M4)", async () => {
+  const s = stub();
+  const r = {
+    ...record(),
+    stage: "terminal" as const,
+    outcome: "sequence_finished" as const,
+    claimed: false,
+    reported: true,
+    reservation: 900000,
+    held: 900000,
+    costs: {
+      script: { estimateUsd: 0.04, source: "estimate" as const },
+      audio: { estimateUsd: 0.2, credits: 1000, source: "estimate" as const },
+      storage: { estimateUsd: 0.001, source: "estimate" as const },
+    },
+  };
+  await seed(s, r);
+  await runInDurableObject(s, async (instance, state) => {
+    await state.storage.put("reserved:" + r.day, 900000);
+    await (instance as CallCoordinator).alarm();
+  });
+  const reserved = await runInDurableObject(s, async (_i, state) =>
+    state.storage.get<number>("reserved:" + r.day),
+  );
+  expect(reserved).toBe(241000);
+});

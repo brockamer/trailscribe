@@ -32,7 +32,7 @@ export function usageTotals(r: CallRecord): CallTotals {
     credits: costs.reduce((s, x) => s + (x.credits ?? 0), 0),
     tokens: r.costs.script
       ? (r.costs.script.promptTokens ?? 0) + (r.costs.script.completionTokens ?? 0)
-      : r.stepNotStarted && r.failedStep === "script"
+      : r.stepNotStarted && r.failedStep === "script" && r.outcome === "not_placed"
         ? 0
         : (r.tokenReservation ?? 0),
   };

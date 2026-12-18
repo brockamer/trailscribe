@@ -62,7 +62,9 @@ export async function checkBudget(
   // this read, and refuses on its own storage failure (#340 C5).
   let callTokens = 0;
   try {
-    callTokens = (await readCallTotals(day, env)).tokens;
+    const tokens = (await readCallTotals(day, env)).tokens;
+    if (typeof tokens === "number" && Number.isFinite(tokens)) callTokens = tokens;
+    else log({ event: "call_totals_unavailable", level: "warn", day, reason: "invalid_totals" });
   } catch (e) {
     // Error name only: a message could carry a URL or response text.
     log({

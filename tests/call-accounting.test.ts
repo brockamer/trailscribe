@@ -97,3 +97,27 @@ it("a stale refusal before any paid request holds nothing and counts no tokens",
     { pending: 0, estimateUsd: 0 },
   );
 });
+it("the zero-token clause needs a not_placed outcome (M3)", () => {
+  const t = usageTotals(
+    record({
+      stage: "terminal",
+      outcome: "unknown",
+      failedStep: "script",
+      stepNotStarted: true,
+    }),
+  );
+  expect(t.tokens).toBe(6000);
+});
+it("a stored audio file keeps its storage allowance in the settled cost (M4)", () => {
+  const t = usageTotals(
+    record({
+      stage: "terminal",
+      outcome: "sequence_finished",
+      costs: {
+        audio: { estimateUsd: 0.2, credits: 1000, source: "estimate" },
+        storage: { estimateUsd: 0.001, source: "estimate" },
+      },
+    }),
+  );
+  expect(t.estimateUsd).toBeCloseTo(0.201, 6);
+});

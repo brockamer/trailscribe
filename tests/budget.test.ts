@@ -190,3 +190,27 @@ describe("checkBudget — call totals unavailable (#340 C5)", () => {
     expect(err).not.toHaveBeenCalled();
   });
 });
+
+describe("checkBudget — malformed call totals (M5)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+  test("a totals response without a numeric tokens counts 0 and warns once", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const callEnv = {
+      ...env,
+      TS_CALLS: {
+        idFromName: () => "id",
+        get: () => ({ fetch: async () => new Response(JSON.stringify({ requests: 1 })) }),
+      },
+    } as unknown as Env;
+    const r = await checkBudget(callEnv, 400);
+    expect(r.allowed).toBe(true);
+    expect(Number.isFinite(r.remaining)).toBe(true);
+    const warns = err.mock.calls
+      .map((c) => JSON.parse(String(c[0])))
+      .filter((l) => l.event === "call_totals_unavailable");
+    expect(warns).toHaveLength(1);
+    expect(warns[0].reason).toBe("invalid_totals");
+  });
+});

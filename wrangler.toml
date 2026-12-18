@@ -100,9 +100,8 @@ preview_id = "1360f18e57d541cca9d5ad3628486024"
 name = "trailscribe-staging"
 
 # Capability URLs must not be stored in automatic Worker/DO invocation logs.
-# Explicit structured application logs remain enabled. Staging only: production
-# keeps its default invocation logs; it gets this same setting when calls are
-# activated there.
+# Explicit structured application logs remain enabled. Production has the same
+# setting since 2026-12-18 (#340, before calls were switched on there).
 [env.staging.observability]
 enabled = true
 head_sampling_rate = 1.0
@@ -240,6 +239,17 @@ id = "5733216e963345178a070755ca908473"
 [[env.production.kv_namespaces]]
 binding = "TS_TRACKS"
 id = "4b81a282e191454ca01dc7406bfd4f78"
+
+# Capability URLs must not be stored in automatic Worker/DO invocation logs
+# (#340, switch-on step 5). Overrides the inherited top-level block, so it
+# repeats enabled and head_sampling_rate.
+[env.production.observability]
+enabled = true
+head_sampling_rate = 1.0
+
+[env.production.observability.logs]
+enabled = true
+invocation_logs = false
 
 # Call bindings (#340, switch-on Part 2). Calls stay off until CALL_ENABLED is
 # "true"; the bindings alone place no call. Bucket provisioned 2026-12-18 with

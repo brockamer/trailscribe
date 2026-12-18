@@ -129,7 +129,8 @@ describe("Stop and Start out of order (#342)", () => {
     expect(sentReplies()).toHaveLength(1);
     expect(sentReplies()[0]).toMatch(/^Track posted: /);
     expect(sentReplies().join("\n")).not.toMatch(/no breadcrumbs/);
-    expect(logged("track_stop_closes_previous")).toHaveLength(1);
+    expect(logged("track_stop_splits_outing")).toHaveLength(1);
+    expect(logged("track_stop_closes_previous")).toHaveLength(0);
 
     // The new session is open, unstamped, and no longer carries the old start.
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
@@ -172,8 +173,8 @@ describe("Stop and Start out of order (#342)", () => {
     expect(logged("track_stop_closes_previous")).toHaveLength(0);
     expect(logged("track_stop_stale")).toHaveLength(1);
     expect(await readSessionStart(env, IMEI)).toEqual({
-      startedAt: T + 15_000,
-      previousStartedAt: T0,
+      startedAt: T0,
+      legStarts: [T + 15_000],
     });
   });
 
@@ -318,8 +319,8 @@ describe("recordSessionStart (#342)", () => {
     await recordSessionStart(env, IMEI, T + 1000);
     expect((await recordSessionStart(env, IMEI, T + 1000)).status).toBe("unchanged");
     expect(await readSessionStart(env, IMEI)).toEqual({
-      startedAt: T + 1000,
-      previousStartedAt: T0,
+      startedAt: T0,
+      legStarts: [T + 1000],
     });
   });
 
@@ -330,10 +331,10 @@ describe("recordSessionStart (#342)", () => {
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T });
   });
 
-  test("a newer Start over an open one carries previousStartedAt", async () => {
+  test("a newer Start over an open one is a resume", async () => {
     await recordSessionStart(env, IMEI, T0);
-    expect((await recordSessionStart(env, IMEI, T)).status).toBe("recorded");
-    expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T, previousStartedAt: T0 });
+    expect((await recordSessionStart(env, IMEI, T)).status).toBe("resumed");
+    expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T0, legStarts: [T] });
   });
 
   test("a Start over a stamped record opens fresh, without previousStartedAt", async () => {

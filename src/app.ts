@@ -555,6 +555,21 @@ async function handleEvent(
             reason: result.reason,
             key,
           });
+        } else if (result.status === "resumed") {
+          // A Start while a session is open: another leg of the same outing (#350).
+          log({
+            event: "track_session_resumed",
+            level: "info",
+            imei: event.imei,
+            startedAt: result.startedAt,
+            legStart: event.timeStamp,
+            gapSeconds: result.gapSeconds,
+            legCount: result.legCount,
+            ...(result.droppedLegStart !== undefined
+              ? { droppedLegStart: result.droppedLegStart }
+              : {}),
+            key,
+          });
         } else {
           log({
             event: "track_session_start_recorded",

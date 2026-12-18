@@ -1,3 +1,4 @@
+import { nextWake } from "./schedule.js";
 import { sha256Hex } from "../idempotency.js";
 import { z } from "zod";
 import type { Env } from "../../env.js";
@@ -249,10 +250,15 @@ export class CallCoordinator {
         await this.finish(record.key, outcome, reason, undefined, failedStep);
       }
     }
-    for (const r of (await this.state.storage.list<CallRecord>({ prefix: "call:" })).values())
+    const remaining = (await this.state.storage.list<CallRecord>({ prefix: "call:" })).values();
+    let wake = Infinity;
+    for (const r of remaining) {
       await this.account(r);
-    if ((await this.state.storage.list({ prefix: "call:", limit: 1 })).size)
-      await this.schedule(Date.now() + 60000);
+      wake = Math.min(wake, nextWake(r, Date.now()));
+    }
+    // Earliest real duty, never sooner than 1 s from now (bounds a past-due duty to one run a second).
+    // `schedule` keeps any earlier alarm that another path set during this run.
+    if (wake !== Infinity) await this.schedule(Math.max(wake, Date.now() + 1000));
   }
   private async claim(
     r: CallRecord,

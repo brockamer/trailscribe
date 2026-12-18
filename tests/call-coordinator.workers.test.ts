@@ -1249,3 +1249,66 @@ it("a completed call keeps the storage allowance in the reservation after releas
   );
   expect(reserved).toBe(241000);
 });
+
+function settled(extra: Partial<CallRecord> = {}): CallRecord {
+  return {
+    ...record(),
+    imei: "",
+    stage: "terminal",
+    step: "done",
+    claimed: false,
+    reported: true,
+    audioKey: undefined,
+    reservation: 0,
+    ...extra,
+  };
+}
+async function runAlarm(s: DurableObjectStub, before?: (instance: unknown) => Promise<void>) {
+  return runInDurableObject(s, async (instance, state) => {
+    await state.storage.deleteAlarm();
+    await before?.(instance);
+    const start = Date.now();
+    await (instance as CallCoordinator).alarm();
+    return { start, alarm: await state.storage.getAlarm() };
+  });
+}
+it("next deadline: a settled record sleeps until receivedAt + 7d, not 60 s", async () => {
+  const s = stub();
+  const r = settled({ receivedAt: Date.now() - 1000 });
+  await seed(s, r);
+  const { alarm } = await runAlarm(s);
+  expect(alarm).toBe(r.receivedAt + 7 * 86400000);
+});
+it("next deadline: a past duty is floored at now + 1 s, not a hot loop", async () => {
+  const s = stub();
+  await seed(s, settled({ receivedAt: Date.now() - 8 * 86400000, audioKey: "call/x.wav" }));
+  const { start, alarm } = await runAlarm(s, async (instance) => {
+    // audio delete fails, so the record and its past 7 d duty remain
+    (instance as unknown as { env: { TS_CALL_AUDIO: unknown } }).env.TS_CALL_AUDIO = {
+      delete: async () => {
+        throw new Error("r2 down");
+      },
+    };
+  });
+  expect(alarm).toBeGreaterThanOrEqual(start + 1000);
+  expect(alarm).toBeLessThan(start + 5000);
+});
+it("next deadline: keeps an earlier alarm set during the run", async () => {
+  const s = stub();
+  const r = settled({ receivedAt: Date.now() - 1000 });
+  await seed(s, r);
+  const soon = Date.now() + 5000;
+  const out = await runInDurableObject(s, async (instance, state) => {
+    await state.storage.deleteAlarm();
+    const p = (instance as CallCoordinator).alarm();
+    await state.storage.setAlarm(soon);
+    await p;
+    return state.storage.getAlarm();
+  });
+  expect(out).toBeLessThanOrEqual(soon);
+});
+it("next deadline: sets no alarm when no records exist", async () => {
+  const s = stub();
+  const { alarm } = await runAlarm(s);
+  expect(alarm).toBeNull();
+});

@@ -18,7 +18,7 @@ export async function deliver(
   imei: string,
   payload: { pages: string[]; media?: OutboundMedia },
   env: Env,
-  opts: { key?: string } = {},
+  opts: { key?: string; retryPolicy?: "default" | "none" } = {},
 ): Promise<{ count: number }> {
   if (payload.media !== undefined) {
     // A plain Error on purpose: 16 test files mock garmin-ipc-inbound.js as
@@ -26,5 +26,8 @@ export async function deliver(
     // mock export.
     throw new Error("media delivery is not implemented (#285)");
   }
-  return sendReply(imei, payload.pages, env, { key: opts.key });
+  return sendReply(imei, payload.pages, env, {
+    key: opts.key,
+    ...(opts.retryPolicy ? { retryPolicy: opts.retryPolicy } : {}),
+  });
 }

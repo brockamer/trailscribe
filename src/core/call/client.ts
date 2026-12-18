@@ -1,5 +1,6 @@
 import type { Env } from "../../env.js";
 import type { CallRequest, CallTotals } from "./types.js";
+import { CallAdmissionRejected } from "./errors.js";
 import { blankCallTotals as blank } from "./accounting.js";
 /** Forward an authenticated event to the deployment's coordinator. */
 export async function admitCall(request: CallRequest, env: Env): Promise<void> {
@@ -8,6 +9,8 @@ export async function admitCall(request: CallRequest, env: Env): Promise<void> {
     "https://internal/admit",
     { method: "POST", body: JSON.stringify(request) },
   );
+  // Only a 400 is definite; every other failure may have admitted the call.
+  if (response.status === 400) throw new CallAdmissionRejected();
   if (!response.ok) throw new Error("Call admission failed");
 }
 /** Read call-only accounting without writing into the existing KV ledger. */

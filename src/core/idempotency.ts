@@ -128,9 +128,10 @@ export async function writeRecord(
   env: Env,
   idemKey: string,
   record: IdempotencyRecord,
+  ttlSeconds: number = IDEMPOTENCY_TTL_SECONDS,
 ): Promise<void> {
   await putJSON(env.TS_IDEMPOTENCY, kvKeyOf(idemKey), record, {
-    expirationTtl: IDEMPOTENCY_TTL_SECONDS,
+    expirationTtl: ttlSeconds,
   });
 }
 

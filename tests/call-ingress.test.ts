@@ -166,6 +166,44 @@ it("a failed refusal send still blocks admission after enabling", async () => {
   expect(lines.filter((l) => l.includes("call_replay_skipped"))).toHaveLength(1);
 });
 
+it("a call admitted while enabled gets the disabled reply, not a second admission, when redelivered after disabling", async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({ accepted: true }));
+  const env = makeTestEnv({
+    ...callBindings(),
+    CALL_ENABLED: "true",
+    TS_CALL_AUDIO: {} as R2Bucket,
+    TS_CALLS: {
+      idFromName: () => ({}),
+      get: () => ({ fetch }),
+    } as unknown as DurableObjectNamespace,
+  });
+  const body = structuredClone(fixture);
+  body.Events[0].freeText = "!call 2025550123 PRIVATE_NOTE";
+  const post = () =>
+    makeApp().request(
+      "/garmin/ipc",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-outbound-auth-token": env.GARMIN_INBOUND_TOKEN,
+        },
+        body: JSON.stringify(body),
+      },
+      env as Env,
+    );
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const send = vi.mocked(sendReply);
+  send.mockClear();
+  await post();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  Object.assign(env, { CALL_ENABLED: "false" });
+  const res = await post();
+  expect(res.status).toBe(200);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(send.mock.calls)).toContain("Calls are not available.");
+});
+
 async function postCall(env: Env) {
   const body = structuredClone(fixture);
   body.Events[0].freeText = "!call 2025550123 PRIVATE_NOTE";
@@ -223,4 +261,140 @@ it("a failed replay-guard read fails closed: logged, 200, nothing admitted", asy
   expect(JSON.parse(line).level).toBe("error");
   const all = JSON.stringify(log.mock.calls);
   for (const s of ["PRIVATE_NOTE", "2025550123", "PRIVATE_KV_ERR"]) expect(all).not.toContain(s);
+});
+
+function expectAdmissionLog(logs: string, reason: string) {
+  const line = (JSON.parse(logs) as unknown[][])
+    .map((c) => String(c[0]))
+    .find((l) => l.includes("call_admission_failed"))!;
+  expect(Object.keys(JSON.parse(line)).sort()).toEqual(["event", "key", "level", "reason", "ts"]);
+  expect(JSON.parse(line).reason).toBe(reason);
+}
+
+async function admissionFailure(fetch: ReturnType<typeof vi.fn>) {
+  const env = makeTestEnv({
+    ...callBindings(),
+    TS_CALL_AUDIO: {} as R2Bucket,
+    TS_CALLS: {
+      idFromName: () => ({}),
+      get: () => ({ fetch }),
+    } as unknown as DurableObjectNamespace,
+  });
+  const send = vi.mocked(sendReply);
+  send.mockClear();
+  const out = vi.spyOn(console, "log").mockImplementation(() => {});
+  const err = vi.spyOn(console, "error").mockImplementation(() => {});
+  const res = await postCall(env as Env);
+  const logs = JSON.stringify([...out.mock.calls, ...err.mock.calls]);
+  return { res, send, logs, fetch };
+}
+
+it("a rejected admission request replies that it is not confirmed", async () => {
+  const { res, send, logs } = await admissionFailure(
+    vi.fn().mockRejectedValue(new Error("PRIVATE_NET 2025550123")),
+  );
+  expect(res.status).toBe(200);
+  expect(send).toHaveBeenCalledTimes(1);
+  const text = JSON.stringify(send.mock.calls);
+  expect(text).toContain("Call request not confirmed; it may still run. Check before resending.");
+  expect(text).not.toContain("No call placed");
+  expectAdmissionLog(logs, "unconfirmed");
+  for (const s of ["PRIVATE_NOTE", "2025550123", "PRIVATE_NET"]) expect(logs).not.toContain(s);
+});
+
+it("an HTTP 500 from admission is ambiguous, not a definite refusal", async () => {
+  const { send } = await admissionFailure(
+    vi.fn().mockResolvedValue(new Response(null, { status: 500 })),
+  );
+  expect(JSON.stringify(send.mock.calls)).toContain("Call request not confirmed");
+});
+
+it("an HTTP 400 from admission replies that no call was placed", async () => {
+  const { res, send, logs } = await admissionFailure(
+    vi.fn().mockResolvedValue(new Response(null, { status: 400 })),
+  );
+  expect(res.status).toBe(200);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(send.mock.calls)).toContain("No call placed: request not accepted.");
+  expectAdmissionLog(logs, "rejected");
+  for (const s of ["PRIVATE_NOTE", "2025550123"]) expect(logs).not.toContain(s);
+});
+
+it("a failed admission reply is checkpointed, so a redelivery is not re-admitted", async () => {
+  const fetch = vi.fn().mockRejectedValue(new Error("down"));
+  const env = makeTestEnv({
+    ...callBindings(),
+    TS_CALL_AUDIO: {} as R2Bucket,
+    TS_CALLS: {
+      idFromName: () => ({}),
+      get: () => ({ fetch }),
+    } as unknown as DurableObjectNamespace,
+  });
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await postCall(env as Env);
+  await postCall(env as Env);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("a failed admission reply send is logged, answers 200 and a redelivery is not re-admitted", async () => {
+  const send = vi.mocked(sendReply);
+  send.mockRejectedValueOnce(new Error("send down"));
+  const fetch = vi.fn().mockRejectedValue(new Error("down"));
+  const env = makeTestEnv({
+    ...callBindings(),
+    TS_CALL_AUDIO: {} as R2Bucket,
+    TS_CALLS: {
+      idFromName: () => ({}),
+      get: () => ({ fetch }),
+    } as unknown as DurableObjectNamespace,
+  });
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const res = await postCall(env as Env);
+  expect(res.status).toBe(200);
+  await postCall(env as Env);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+const SEVEN_DAYS = 7 * 86400;
+function idemPuts(env: ReturnType<typeof makeTestEnv>) {
+  const put = vi.spyOn(env.TS_IDEMPOTENCY, "put");
+  return () => put.mock.calls.filter((c) => String(c[0]).startsWith("idem:"));
+}
+
+it("a disabled-calls refusal sends without transport retries, with one 7-day tombstone write", async () => {
+  const env = makeTestEnv({ CALL_ENABLED: "false" });
+  const puts = idemPuts(env);
+  const send = vi.mocked(sendReply);
+  send.mockClear();
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const res = await postCall(env as Env);
+  expect(res.status).toBe(200);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0]![3]).toMatchObject({ retryPolicy: "none" });
+  expect(puts()).toHaveLength(1);
+  expect(puts()[0]![2]).toMatchObject({ expirationTtl: SEVEN_DAYS });
+});
+
+it("an admission-failure reply sends without transport retries, with one 7-day tombstone write", async () => {
+  const fetch = vi.fn().mockRejectedValue(new Error("down"));
+  const env = makeTestEnv({
+    ...callBindings(),
+    TS_CALL_AUDIO: {} as R2Bucket,
+    TS_CALLS: {
+      idFromName: () => ({}),
+      get: () => ({ fetch }),
+    } as unknown as DurableObjectNamespace,
+  });
+  const puts = idemPuts(env);
+  const send = vi.mocked(sendReply);
+  send.mockClear();
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await postCall(env as Env);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0]![3]).toMatchObject({ retryPolicy: "none" });
+  expect(puts()).toHaveLength(1);
+  expect(puts()[0]![2]).toMatchObject({ expirationTtl: SEVEN_DAYS });
 });

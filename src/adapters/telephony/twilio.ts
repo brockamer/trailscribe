@@ -1,6 +1,8 @@
 import { z } from "zod";
 import type { CallConfig } from "../../core/call/config.js";
+import { CallRefused } from "../../core/call/errors.js";
 import { isTimeout } from "../../core/call/outcome.js";
+import { destinationRefusal } from "../../core/call/policy.js";
 import type { DestinationQuote } from "../../core/call/types.js";
 const sidSchema = z.string().regex(/^CA[0-9a-fA-F]{32}$/);
 function auth(c: CallConfig): string {
@@ -45,12 +47,9 @@ async function request(
 /** Resolve US destination and account-specific per-minute rate without paid lookup fields. */
 export async function lookupDestination(number: string, c: CallConfig): Promise<DestinationQuote> {
   const e164 = /^[2-9]\d{9}$/.test(number) ? `+1${number}` : number;
-  if (
-    !/^\+1[2-9]\d{2}[2-9]\d{6}$/.test(e164) ||
-    /^\+1(?:900|976)/.test(e164) ||
-    e164.slice(5, 8) === "976"
-  )
-    throw new Error("Unsupported US number");
+  if (!/^\+1[2-9]\d{2}[2-9]\d{6}$/.test(e164)) throw new Error("Unsupported US number");
+  const refusal = destinationRefusal(e164);
+  if (refusal) throw new CallRefused(refusal);
   const lookup = z
     .object({
       valid: z.literal(true),

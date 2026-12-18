@@ -507,6 +507,43 @@ it("late synthesis cannot revive a timed-out attempt or retain audio", async () 
   expect(await bindings.TS_CALL_AUDIO!.get("call/" + "a".repeat(64) + ".wav")).toBeNull();
   fetchMock.assertNoPendingInterceptors();
 });
+it("the audio step stores the audio and writes the audio and storage costs", async () => {
+  const s = stub();
+  await seed(s, {
+    ...record(),
+    stage: "preparing_audio",
+    step: "audio",
+    claimed: false,
+    script: "An automated message from Example. Hello.",
+    deadline: Date.now() + 30000,
+  });
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  const eleven = fetchMock.get("https://api.elevenlabs.io");
+  eleven
+    .intercept({ path: "/v1/user/subscription", method: "GET" })
+    .reply(200, { status: "active", character_count: 0, character_limit: 10000 });
+  eleven
+    .intercept({ path: "/v1/voices/example", method: "GET" })
+    .reply(200, { voice_id: "example" });
+  eleven
+    .intercept({ path: "/v1/models", method: "GET" })
+    .reply(200, [{ model_id: "eleven_multilingual_v2", can_do_text_to_speech: true }]);
+  eleven
+    .intercept({ path: "/v1/text-to-speech/example?output_format=ulaw_8000", method: "POST" })
+    .reply(200, "xx");
+  await runInDurableObject(s, async (instance) => {
+    await (instance as CallCoordinator).alarm();
+  });
+  const got = await read(s);
+  expect(got?.stage).toBe("audio_ready");
+  expect(got?.costs.audio?.source).toBe("estimate");
+  expect(got?.costs.storage?.source).toBe("estimate");
+  expect(got?.costs.storage?.estimateUsd).toBe(
+    JSON.parse(bindings.CALL_RATES_JSON as string).storageAllowanceUsd,
+  );
+  fetchMock.assertNoPendingInterceptors();
+});
 it("erases sensitive fields after a day while keeping a replay tombstone", async () => {
   const s = stub();
   await seed(s, {
@@ -1248,4 +1285,70 @@ it("a completed call keeps the storage allowance in the reservation after releas
     state.storage.get<number>("reserved:" + r.day),
   );
   expect(reserved).toBe(241000);
+});
+
+function settled(extra: Partial<CallRecord> = {}): CallRecord {
+  return {
+    ...record(),
+    imei: "",
+    stage: "terminal",
+    step: "done",
+    claimed: false,
+    reported: true,
+    audioKey: undefined,
+    reservation: 0,
+    ...extra,
+  };
+}
+async function runAlarm(s: DurableObjectStub, before?: (instance: unknown) => Promise<void>) {
+  return runInDurableObject(s, async (instance, state) => {
+    await state.storage.deleteAlarm();
+    await before?.(instance);
+    const start = Date.now();
+    await (instance as CallCoordinator).alarm();
+    return { start, alarm: await state.storage.getAlarm() };
+  });
+}
+it("next deadline: a settled record sleeps until receivedAt + 7d, not 60 s", async () => {
+  const s = stub();
+  const r = settled({ receivedAt: Date.now() - 1000 });
+  await seed(s, r);
+  const { alarm } = await runAlarm(s);
+  expect(alarm).toBe(r.receivedAt + 7 * 86400000);
+});
+it("next deadline: a past duty is floored at now + 1 s, not a hot loop", async () => {
+  const s = stub();
+  // The alarm finishes this record mid-run: it turns terminal, unreported, imei set,
+  // so nextWake returns "now" and only the floor keeps the alarm from moving to the past.
+  await seed(s, {
+    ...record(),
+    stage: "audio_ready",
+    step: "script",
+    claimed: true,
+    deadline: Date.now() - 60000,
+    sid: "CA" + "1".repeat(32),
+  });
+  const { start, alarm } = await runAlarm(s);
+  expect(alarm).not.toBeNull();
+  expect(alarm!).toBeGreaterThanOrEqual(start + 1000);
+  expect(alarm!).toBeLessThan(start + 5000);
+});
+it("next deadline: keeps an earlier alarm set during the run", async () => {
+  const s = stub();
+  const r = settled({ receivedAt: Date.now() - 1000 });
+  await seed(s, r);
+  const soon = Date.now() + 5000;
+  const out = await runInDurableObject(s, async (instance, state) => {
+    await state.storage.deleteAlarm();
+    const p = (instance as CallCoordinator).alarm();
+    await state.storage.setAlarm(soon);
+    await p;
+    return state.storage.getAlarm();
+  });
+  expect(out).toBeLessThanOrEqual(soon);
+});
+it("next deadline: sets no alarm when no records exist", async () => {
+  const s = stub();
+  const { alarm } = await runAlarm(s);
+  expect(alarm).toBeNull();
 });

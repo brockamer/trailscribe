@@ -3,7 +3,8 @@ import { z } from "zod";
 import type { Env } from "../../env.js";
 import { parseCallConfig, type CallConfig } from "./config.js";
 import type { CallRecord, CallRequest, CallTotals, CallOutcome } from "./types.js";
-import { admissionRefusal, estimateCallMicroUsd } from "./policy.js";
+import { nextWake } from "./schedule.js";
+import { admissionRefusal, constantTimeEqual, estimateCallMicroUsd } from "./policy.js";
 import {
   callScriptRequest,
   generateCallScript,
@@ -93,7 +94,7 @@ export class CallCoordinator {
         !r ||
         r.stage === "terminal" ||
         !r.mediaToken ||
-        r.mediaToken !== u.searchParams.get("token") ||
+        !(await constantTimeEqual(r.mediaToken, u.searchParams.get("token") ?? "")) ||
         Date.now() > r.receivedAt + MEDIA_TTL_MS ||
         !r.audioKey
       )
@@ -249,10 +250,15 @@ export class CallCoordinator {
         await this.finish(record.key, outcome, reason, undefined, failedStep);
       }
     }
-    for (const r of (await this.state.storage.list<CallRecord>({ prefix: "call:" })).values())
+    const remaining = (await this.state.storage.list<CallRecord>({ prefix: "call:" })).values();
+    let wake = Infinity;
+    for (const r of remaining) {
       await this.account(r);
-    if ((await this.state.storage.list({ prefix: "call:", limit: 1 })).size)
-      await this.schedule(Date.now() + 60000);
+      wake = Math.min(wake, nextWake(r, Date.now()));
+    }
+    // Earliest real duty, never sooner than 1 s from now (bounds a past-due duty to one run a second).
+    // `schedule` keeps any earlier alarm that another path set during this run.
+    if (wake !== Infinity) await this.schedule(Math.max(wake, Date.now() + 1000));
   }
   private async claim(
     r: CallRecord,
@@ -426,13 +432,17 @@ export class CallCoordinator {
         }
       }
       // Persist the paid result first; alert work is awaited afterwards and never changes it.
-      await this.advance(r, (current) => {
-        current.script = script.text;
-        current.costs.script = scriptCost(script.usage, c.rates);
-        current.stage = "preparing_audio";
-        current.step = "audio";
-      });
-      await settleAlerts();
+      // The wait sits in a finally so a failed write still lets pending alerts finish.
+      try {
+        await this.advance(r, (current) => {
+          current.script = script.text;
+          current.costs.script = scriptCost(script.usage, c.rates);
+          current.stage = "preparing_audio";
+          current.step = "audio";
+        });
+      } finally {
+        await settleAlerts();
+      }
     } else if (r.step === "audio") {
       const quota = await inspectSubscription(c);
       if (quota.remainingCredits < r.script!.length * c.rates.ttsCreditsPerChar)
@@ -618,7 +628,12 @@ export class CallCoordinator {
   private async event(data: Record<string, string>): Promise<Response> {
     const r = await this.state.storage.get<CallRecord>("call:" + data.key);
     const tokenHash = await sha256Hex(data.token ?? "");
-    if (!r || !r.tokenHash || r.tokenHash !== tokenHash || r.stage === "terminal")
+    if (
+      !r ||
+      !r.tokenHash ||
+      !(await constantTimeEqual(r.tokenHash, tokenHash)) ||
+      r.stage === "terminal"
+    )
       return new Response(null, { status: 404 });
     const c = this.config();
     if (
@@ -635,6 +650,8 @@ export class CallCoordinator {
       bound = false;
       if (
         current.stage === "terminal" ||
+        // Plain compare: re-checks a digest already matched in constant time above (it can
+        // differ only if a redial rotated the stored hash); change() cannot await.
         current.tokenHash !== tokenHash ||
         (current.sid && current.sid !== data.CallSid)
       )

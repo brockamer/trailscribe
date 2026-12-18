@@ -1,0 +1,159 @@
+{
+  "Version": "2.0",
+  "Events": [
+    {
+      "imei": "300052030374220",
+      "messageCode": 10,
+      "timeStamp": 1797436800000,
+      "point": {
+        "latitude": 37.1682,
+        "longitude": -118.5891,
+        "altitude": 3307,
+        "gpsFix": 2,
+        "course": 180,
+        "speed": 0
+      },
+      "status": {
+        "autonomous": 1,
+        "lowBattery": 0,
+        "intervalChange": 0,
+        "resetDetected": 0
+      }
+    },
+    {
+      "imei": "300052030374220",
+      "messageCode": 3,
+      "timeStamp": 1797437400000,
+      "freeText": "!note coffee at the trailhead",
+      "point": {
+        "latitude": 37.1682,
+        "longitude": -118.5891,
+        "altitude": 3307,
+        "gpsFix": 2,
+        "course": 180,
+        "speed": 0
+      },
+      "status": {
+        "autonomous": 1,
+        "lowBattery": 0,
+        "intervalChange": 0,
+        "resetDetected": 0
+      }
+    },
+    {
+      "imei": "300052030374220",
+      "messageCode": 10,
+      "timeStamp": 1797440700000,
+      "point": {
+        "latitude": 37.1682,
+        "longitude": -118.5891,
+        "altitude": 3307,
+        "gpsFix": 2,
+        "course": 180,
+        "speed": 0
+      },
+      "status": {
+        "autonomous": 1,
+        "lowBattery": 0,
+        "intervalChange": 0,
+        "resetDetected": 0
+      }
+    },
+    {
+      "imei": "300052030374220",
+      "messageCode": 10,
+      "timeStamp": 1797441600000,
+      "point": {
+        "latitude": 37.1682,
+        "longitude": -118.5891,
+        "altitude": 3307,
+        "gpsFix": 2,
+        "course": 180,
+        "speed": 0
+      },
+      "status": {
+        "autonomous": 1,
+        "lowBattery": 0,
+        "intervalChange": 0,
+        "resetDetected": 0
+      }
+    },
+    {
+      "imei": "300052030374220",
+      "messageCode": 10,
+      "timeStamp": 1797444300000,
+      "point": {
+        "latitude": 37.1682,
+        "longitude": -118.5891,
+        "altitude": 3307,
+        "gpsFix": 2,
+        "course": 180,
+        "speed": 0
+      },
+      "status": {
+        "autonomous": 1,
+        "lowBattery": 0,
+        "intervalChange": 0,
+        "resetDetected": 0
+      }
+    },
+    {
+      "imei": "300052030374220",
+      "messageCode": 3,
+      "timeStamp": 1797450360000,
+      "freeText": "!note last stretch home",
+      "point": {
+        "latitude": 37.1682,
+        "longitude": -118.5891,
+        "altitude": 3307,
+        "gpsFix": 2,
+        "course": 180,
+        "speed": 0
+      },
+      "status": {
+        "autonomous": 1,
+        "lowBattery": 0,
+        "intervalChange": 0,
+        "resetDetected": 0
+      }
+    },
+    {
+      "imei": "300052030374220",
+      "messageCode": 10,
+      "timeStamp": 1797450480000,
+      "point": {
+        "latitude": 37.1682,
+        "longitude": -118.5891,
+        "altitude": 3307,
+        "gpsFix": 2,
+        "course": 180,
+        "speed": 0
+      },
+      "status": {
+        "autonomous": 1,
+        "lowBattery": 0,
+        "intervalChange": 0,
+        "resetDetected": 0
+      }
+    },
+    {
+      "imei": "300052030374220",
+      "messageCode": 12,
+      "timeStamp": 1797450480000,
+      "point": {
+        "latitude": 37.1682,
+        "longitude": -118.5891,
+        "altitude": 3307,
+        "gpsFix": 2,
+        "course": 180,
+        "speed": 0
+      },
+      "status": {
+        "autonomous": 1,
+        "lowBattery": 0,
+        "intervalChange": 0,
+        "resetDetected": 0
+      }
+    }
+  ]
+}

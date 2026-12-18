@@ -1,10 +1,23 @@
 import type { Env } from "../env.js";
+import {
+  outingStarts,
+  rebaseStartRecord,
+  sameStartRecord,
+  startsAfter,
+  withLegStart,
+  type TrackStartRecord,
+} from "./track-start-record.js";
 import { getJSON, putJSON } from "../adapters/storage/kv.js";
 import type { GarminEvent, ProviderWatch } from "./types.js";
 import type { SamplingAssessment, TrackMetrics } from "./track-metrics.js";
-import { withCheckpoint, sha256Hex, IDEMPOTENCY_TTL_SECONDS } from "./idempotency.js";
+import {
+  withCheckpoint,
+  isCheckpointDone,
+  sha256Hex,
+  IDEMPOTENCY_TTL_SECONDS,
+} from "./idempotency.js";
 import { fetchMapShareKml, parsePings } from "../adapters/location/mapshare.js";
-import { computeMetrics, samplingAssessment } from "./track-metrics.js";
+import { computeMetrics, samplingAssessment, STATIONARY_KM } from "./track-metrics.js";
 import { generateTrackNarrative } from "./narrative.js";
 import { publishTrackPost } from "../adapters/publish/github-pages.js";
 import { sendReply } from "../adapters/outbound/garmin-ipc-inbound.js";
@@ -17,6 +30,7 @@ import { kmToMi, mToFt } from "./units.js";
 import {
   appendTrackPost,
   clearTrackNotesBetween,
+  refreshTrackNotesTtl,
   readTrackNotes,
   selectSessionEntries,
   type TrackOuting,
@@ -25,29 +39,42 @@ import {
 
 const TRACK_RECORD_TTL_SECONDS = 60 * 60 * 24 * 365;
 const TRACK_START_TTL_SECONDS = 60 * 60 * 24;
+
+/**
+ * TTL for a rewritten OPEN start record (#350): the 24 h restart deadline counts
+ * from the newest start left in it, not from the rewrite. KV's minimum is 60 s,
+ * so an already-late record is written with 60. Device time and Worker time can
+ * differ a little; that only shifts the deadline by the same amount.
+ */
+function openRecordTtl(rec: TrackStartRecord): number {
+  const starts = outingStarts(rec);
+  const newest = starts[starts.length - 1];
+  if (newest === undefined) return TRACK_START_TTL_SECONDS;
+  const left = Math.floor(TRACK_START_TTL_SECONDS - (Date.now() - newest) / 1000);
+  // Capped so a device clock running ahead cannot keep a record past ~25 h.
+  return Math.min(TRACK_START_TTL_SECONDS + 3600, Math.max(60, left));
+}
 const TRACK_INTERVAL_TTL_SECONDS = 60 * 60 * 24;
 /** Diagnostic history outlives the interval latch: a field test can span days. */
 const TRACK_EVENTS_TTL_SECONDS = 60 * 60 * 24 * 7;
 /** Bounded so one chatty device cannot grow the value past KV's 25 MB limit. */
 const TRACK_EVENTS_MAX = 25;
 
-/** The `track_start:<imei>` value. `stoppedAt` is the Q6-A stamp set on Stop (#300). */
-export interface TrackStartRecord {
-  startedAt: number;
-  stoppedAt?: number;
-  /**
-   * The open session this Start replaced (#342). Lets a Stop whose device
-   * timestamp is not after this Start close the earlier outing when the two
-   * events arrive out of order. Dropped once that Stop has been served.
-   */
-  previousStartedAt?: number;
-}
+export type { TrackStartRecord } from "./track-start-record.js";
 
 /** What `recordSessionStart` did with a Start (#342). */
 export interface RecordStartResult {
-  status: "recorded" | "unchanged" | "ignored";
+  status: "recorded" | "unchanged" | "ignored" | "resumed";
   /** Why a Start was ignored. */
   reason?: "same_as_stop" | "older_than_open" | "older_than_stop";
+  /** `resumed` only: the outing's first start (a resume never changes it). */
+  startedAt?: number;
+  /** `resumed` only: seconds from the latest earlier start of the outing to this Start. */
+  gapSeconds?: number;
+  /** `resumed` only: leg starts now held (the 24 cap applies). */
+  legCount?: number;
+  /** `resumed` only: an OLDER leg start pushed out by the cap (never this Start itself). */
+  droppedLegStart?: number;
 }
 
 /**
@@ -110,19 +137,23 @@ const trackEventsKey = (imei: string): string => `track_events:${imei}`;
  * (e.g. battery died mid-session, never sent mc 12) don't bleed into the
  * next session.
  *
- * Reads the existing record first (#342) because Start and Stop can arrive
- * out of order. Returns a status:
+ * Reads the existing record and the last-stop tombstone first (#342, #350)
+ * because Start and Stop can arrive out of order. The record is rebased past
+ * the tombstone's `closedAt` (starts at or before it belong to a closed outing).
+ * Returns a status:
  * - `ignored` when the record is stamped stopped at exactly this Start's
- *   timestamp, or the last-stop tombstone has it as `closedAt` (`same_as_stop`:
- *   a Stop and Start with one device timestamp, Stop landed first, so the Start
- *   is spurious); when an OPEN record is already newer (`older_than_open`); or
- *   when it predates a stamped record's stop time (`older_than_stop`). In each
- *   case an older Start arrived late. Nothing is written.
- * - `unchanged` for a re-delivery of the Start already recorded.
- * - `recorded` otherwise: a fresh `{startedAt}` (so a new Start reopens the
- *   session after a Stop stamped the old one, #300). An open record being
- *   replaced is kept as `previousStartedAt`, so a Stop that arrives after this
- *   Start but carries an earlier timestamp can still close the earlier outing.
+ *   timestamp, or the tombstone has it as `closedAt` (`same_as_stop`: a Stop and
+ *   Start with one device timestamp, Stop landed first, so the Start is
+ *   spurious); when an OPEN record already starts later (`older_than_open`); or
+ *   when it predates a stamped record's stop time or the tombstone's `closedAt`
+ *   (`older_than_stop`: a late leg of an outing already closed). In each case an
+ *   older Start arrived late. Nothing is written.
+ * - `unchanged` for a re-delivery of a start the outing already holds.
+ * - `resumed` when a session is open: the Start is another leg of the same
+ *   outing (a car restart), added to `legStarts` (at most 24; the oldest leg is
+ *   dropped past that, which loses only a split point). `startedAt` never moves.
+ * - `recorded` otherwise: a fresh `{startedAt}` (a new Start reopens the session
+ *   after a Stop closed the old outing, #300).
  *
  * Without compare-and-set the read and the write are separate KV calls, and KV
  * reads can be up to about 60 s stale, so these guards narrow the races but do
@@ -133,33 +164,59 @@ export async function recordSessionStart(
   imei: string,
   startedAt: number,
 ): Promise<RecordStartResult> {
-  const existing = await readSessionStart(env, imei);
-  if (existing) {
-    if (existing.stoppedAt !== undefined && existing.stoppedAt === startedAt) {
-      return { status: "ignored", reason: "same_as_stop" };
-    }
-    if (existing.startedAt === startedAt) return { status: "unchanged" };
-    if (existing.stoppedAt === undefined && existing.startedAt > startedAt) {
-      return { status: "ignored", reason: "older_than_open" };
-    }
-    if (existing.stoppedAt !== undefined && startedAt < existing.stoppedAt) {
-      return { status: "ignored", reason: "older_than_stop" };
-    }
-  }
-  // The Stop already finished and cleared the record: its tombstone still
-  // identifies a same-timestamp Start as spurious.
+  const raw = await readSessionStart(env, imei);
   const lastStop = await readLastStop(env, imei);
-  if (lastStop && lastStop.closedAt === startedAt) {
+  // The Stop (stamped record, or tombstone once it cleared the record) has this
+  // very timestamp: a Stop and a Start with one device timestamp, Stop first.
+  if (raw?.stoppedAt === startedAt || lastStop?.closedAt === startedAt) {
     return { status: "ignored", reason: "same_as_stop" };
   }
-  const record: TrackStartRecord =
-    existing && existing.stoppedAt === undefined
-      ? { startedAt, previousStartedAt: existing.startedAt }
-      : { startedAt };
+  if (raw && outingStarts(raw).includes(startedAt)) return { status: "unchanged" };
+  const rebased = raw ? rebaseStartRecord(raw, lastStop?.closedAt) : null;
+  if (rebased === null || rebased.kind === "closed") {
+    if (raw?.stoppedAt !== undefined && startedAt < raw.stoppedAt) {
+      return { status: "ignored", reason: "older_than_stop" };
+    }
+    // A late leg of an outing whose Stop already finished (record cleared).
+    if (lastStop && startedAt < lastStop.closedAt) {
+      return { status: "ignored", reason: "older_than_stop" };
+    }
+    await putJSON(env.TS_TRACKS, trackStartKey(imei), { startedAt } satisfies TrackStartRecord, {
+      expirationTtl: TRACK_START_TTL_SECONDS,
+    });
+    return { status: "recorded" };
+  }
+  if (startedAt < rebased.startedAt) return { status: "ignored", reason: "older_than_open" };
+  const before = [rebased.startedAt, ...rebased.legStarts].filter((x) => x < startedAt);
+  const gapSeconds = (startedAt - before[before.length - 1]) / 1000;
+  const { legStarts, dropped } = withLegStart(rebased.legStarts, startedAt);
+  const record: TrackStartRecord = { startedAt: rebased.startedAt, legStarts };
+  // LEGACY(#350): remove 24 h after deploy
+  if (raw?.previousStartedAt !== undefined) record.previousStartedAt = raw.previousStartedAt;
+  // Also persists the rebase of a stale-written record.
   await putJSON(env.TS_TRACKS, trackStartKey(imei), record, {
     expirationTtl: TRACK_START_TTL_SECONDS,
   });
-  return { status: "recorded" };
+  // Keep the outing's notes alive as long as the outing (never blocks the Start).
+  try {
+    await refreshTrackNotesTtl(env, imei);
+  } catch (err) {
+    log({
+      event: "track_notes_ttl_refresh_failed",
+      level: "warn",
+      imei,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+  return {
+    status: "resumed",
+    startedAt: rebased.startedAt,
+    gapSeconds,
+    legCount: legStarts.length,
+    // `dropped === startedAt` means this Start was itself the oldest of 25 and
+    // was never stored: no older leg was lost.
+    ...(dropped !== undefined && dropped !== startedAt ? { droppedLegStart: dropped } : {}),
+  };
 }
 
 /** Read the current open-session start timestamp for an IMEI, or null. */
@@ -176,28 +233,30 @@ export async function readOpenSessionStart(env: Env, imei: string): Promise<numb
 }
 
 /**
- * The open session's start plus the prune floor for its notes (#342): the
- * lowest start of an outing whose Stop may still arrive (`previousStartedAt`,
- * or the session the last Stop closed). A `!note` or `!post` in the new session
- * prunes below the floor only, so a late Stop still finds the earlier outing's
- * entries. Null when no session is open.
+ * The open session's start plus the prune floor for its notes (#342). The raw
+ * record is rebased against the last Stop's `closedAt` (#350): starts at or
+ * before it belong to a closed outing, so a stale-written record is corrected
+ * on read. A stamped record, or one the rebase empties, is closed (null). The
+ * floor is the lowest start of an outing whose Stop may still arrive
+ * (the session the last Stop closed, or a LEGACY(#350) `previousStartedAt`), so a `!note` or
+ * `!post` in the new session prunes below it only and a late Stop still finds
+ * the earlier outing's entries.
  */
 export async function readOpenSession(
   env: Env,
   imei: string,
 ): Promise<{ startedAt: number; floor: number } | null> {
-  const rec = await readSessionStart(env, imei);
-  if (!rec || rec.stoppedAt !== undefined) return null;
+  const raw = await readSessionStart(env, imei);
+  if (!raw) return null;
   const lastStop = await readLastStop(env, imei);
-  // A Start with the last Stop's own timestamp is the spurious one: closed,
-  // even if the stamp write failed or the Start landed after the stamp read.
-  if (lastStop && lastStop.closedAt === rec.startedAt) return null;
+  const r = rebaseStartRecord(raw, lastStop?.closedAt);
+  if (r.kind === "closed") return null;
   const floor = Math.min(
-    rec.startedAt,
-    rec.previousStartedAt ?? Infinity,
+    r.startedAt,
+    raw.previousStartedAt ?? Infinity, // LEGACY(#350): remove 24 h after deploy
     lastStop?.startedAt ?? Infinity,
   );
-  return { startedAt: rec.startedAt, floor };
+  return { startedAt: r.startedAt, floor };
 }
 
 /**
@@ -273,11 +332,13 @@ export async function clearSessionStart(env: Env, imei: string): Promise<void> {
 }
 
 /**
- * After a Stop closed the PREVIOUS outing while a newer session is open
- * (#342), drop `previousStartedAt` so a second stale Stop cannot post the
- * earlier outing twice. Rewrites the record (24h TTL restarts) only when it
- * still holds `currentStartedAt`. Same KV-staleness gap (up to about 60 s) as the other guarded
- * writes; #153 is the durable fix.
+ * LEGACY(#350): remove 24 h after deploy. After a Stop closed the PREVIOUS
+ * outing while a newer session is open (#342), drop `previousStartedAt` so a
+ * second stale Stop cannot post the earlier outing twice. Keeps `legStarts` and
+ * `stoppedAt`. Rewrites the record (24h TTL restarts) only when it still holds
+ * `currentStartedAt`. Same KV-staleness gap (up to about 60 s) as the other
+ * guarded writes: the guard narrows the race, never closes it; #153 is the
+ * durable fix.
  */
 export async function dropPreviousStart(
   env: Env,
@@ -290,8 +351,9 @@ export async function dropPreviousStart(
   }
   const next: TrackStartRecord = { startedAt: rec.startedAt };
   if (rec.stoppedAt !== undefined) next.stoppedAt = rec.stoppedAt;
+  if (Array.isArray(rec.legStarts) && rec.legStarts.length > 0) next.legStarts = rec.legStarts;
   await putJSON(env.TS_TRACKS, trackStartKey(imei), next, {
-    expirationTtl: TRACK_START_TTL_SECONDS,
+    expirationTtl: next.stoppedAt === undefined ? openRecordTtl(next) : TRACK_START_TTL_SECONDS,
   });
   return true;
 }
@@ -340,56 +402,185 @@ async function readOrResolveStopWindow(
   return window;
 }
 
-/** Decide which session a Stop at `closedAt` closes; see handleStopTrack. */
+/**
+ * Decide which session a Stop at `closedAt` closes; see handleStopTrack.
+ *
+ * The record is rebased past the last Stop's `closedAt` (#350), so a
+ * stale-written record cannot reopen a closed outing. `current` closes
+ * `[startedAt, closedAt]`; legs after `closedAt` are split off the live record
+ * later (`splitOrStampAfterStop`). A record the rebase empties while unstamped
+ * is `none`: its outing was already posted, so a later Stop must not post it
+ * again. A STAMPED record still lets a later Stop post `[startedAt, closedAt]`
+ * (the second Stop after a refusal, D15); a retired stamp is `none`. Reads can
+ * be about 60 s stale (no compare-and-set), so this narrows races, never
+ * closes them; #153 is the durable fix.
+ */
 async function resolveStopWindow(
   env: Env,
   imei: string,
   idemKey: string,
   closedAt: number,
 ): Promise<StopWindow> {
-  const rec = await readSessionStart(env, imei);
-  if (!rec) return { kind: "none" };
-  const prev = rec.previousStartedAt;
-  // A retired spurious Start (stamped `{T, stoppedAt: T, previousStartedAt}`)
-  // still points at the outing it replaced: a later Stop closes that outing.
-  const retiredStamp = rec.stoppedAt === rec.startedAt;
-  // A retired Start with no earlier outing is no session at all: a later lone
-  // Stop gets "no active session", as if the Start had never been recorded.
-  if (retiredStamp && prev === undefined && closedAt > rec.startedAt) return { kind: "none" };
-  if (!(retiredStamp && prev !== undefined && prev < closedAt)) {
-    if (closedAt > rec.startedAt) return { kind: "current", startedAt: rec.startedAt };
+  // This Stop's own tombstone (written before the split) means it already
+  // closed the outing starting at `lastStop.startedAt`. A retry whose stored
+  // window was lost (the window put failed, or a cached miss) must resolve to
+  // that outing, not judge itself against the next outing the split left. A
+  // none or retire tombstone has startedAt === closedAt and is excluded.
+  const own = await readLastStop(env, imei);
+  if (own && own.closedAt === closedAt && own.startedAt < closedAt) {
+    return { kind: "current", startedAt: own.startedAt };
   }
-  if (prev !== undefined && prev < closedAt) {
-    log({
-      event: "track_stop_closes_previous",
-      level: "info",
-      imei,
-      idemKey,
-      startedAt: prev,
-      currentStartedAt: rec.startedAt,
-      closedAt,
-    });
-    return {
-      kind: "previous",
-      startedAt: prev,
-      // A retired start is cleared once its earlier outing posts, so a later
-      // Stop cannot post it as a session of its own.
-      retireCurrent: closedAt === rec.startedAt || retiredStamp,
-      currentStartedAt: rec.startedAt,
-    };
+  const raw = await readSessionStart(env, imei);
+  if (!raw) return { kind: "none" };
+  // LEGACY(#350): remove 24 h after deploy
+  // A pre-#350 record that replaced an open session carries `previousStartedAt`:
+  // a Stop before the newer start (or one retiring a spurious Start) closes the
+  // earlier outing, exactly as before.
+  if (raw.previousStartedAt !== undefined) {
+    const prev = raw.previousStartedAt; // LEGACY(#350): remove 24 h after deploy
+    const retiredStamp = raw.stoppedAt === raw.startedAt; // LEGACY(#350): remove 24 h after deploy
+    if (prev < closedAt && (closedAt <= raw.startedAt || retiredStamp)) {
+      // LEGACY(#350): remove 24 h after deploy
+      log({
+        event: "track_stop_closes_previous",
+        level: "info",
+        imei,
+        idemKey,
+        startedAt: prev,
+        currentStartedAt: raw.startedAt,
+        closedAt,
+      });
+      return {
+        kind: "previous",
+        startedAt: prev,
+        // A retired start is cleared once its earlier outing posts, so a later
+        // Stop cannot post it as a session of its own.
+        retireCurrent: closedAt === raw.startedAt || retiredStamp,
+        currentStartedAt: raw.startedAt,
+      };
+    }
   }
-  // Same timestamp and no earlier outing to close: this Stop retires that Start.
-  const retire = closedAt === rec.startedAt;
+  const lastStop = own;
+  const r = rebaseStartRecord(raw, lastStop?.closedAt);
+  let startedAt: number;
+  if (r.kind === "open") {
+    startedAt = r.startedAt;
+  } else {
+    // Unstamped and emptied by the rebase: that outing was already posted.
+    if (raw.stoppedAt === undefined) return { kind: "none" };
+    // A retired spurious Start is no session at all.
+    if (raw.stoppedAt === raw.startedAt && closedAt > raw.startedAt) return { kind: "none" };
+    startedAt = raw.startedAt;
+  }
+  if (closedAt > startedAt) return { kind: "current", startedAt };
+  // Same timestamp: this Stop retires that Start. Earlier: a stale Stop.
+  const retire = closedAt === startedAt;
   log({
     event: "track_stop_stale",
     level: "warn",
     imei,
     idemKey,
     closedAt,
-    currentStartedAt: rec.startedAt,
+    currentStartedAt: startedAt,
     ...(retire ? { reason: "equal_timestamp_retired" } : {}),
   });
-  return { kind: "stale", currentStartedAt: rec.startedAt, retire };
+  return { kind: "stale", currentStartedAt: startedAt, retire };
+}
+
+/**
+ * After a Stop closed `[closedStartedAt, closedAt]`, leave the record holding
+ * only what comes after it (#350). Starts after `closedAt` (resumed legs, a
+ * Start that raced the Stop) become the next outing: the first is its
+ * `startedAt`, the rest its `legStarts`. With none, the record is stamped
+ * `{closedStartedAt, stoppedAt: closedAt}` (Q6-A, #300) so a later `!note` is
+ * refused. Recomputed from the record each time, so a retry that finds it
+ * already split, stamped, or gone writes nothing; it stamps only a record that
+ * still holds a start at or before `closedAt`, not the next outing (a stale
+ * read can still slip past this; #153). Returns
+ * the record left, or null when it was missing. Best-effort: the caller catches and logs.
+ *
+ * The cutoff is the later of this Stop and the tombstone, so a tombstone hidden
+ * by a cached miss cannot hide this Stop's own close. Without compare-and-set,
+ * and with KV reads up to about 60 s stale, a stale read here can still stamp
+ * over a real leg (#347): the guards narrow the races, never close them; #153
+ * is the durable fix.
+ */
+async function splitOrStampAfterStop(
+  env: Env,
+  imei: string,
+  closedStartedAt: number,
+  closedAt: number,
+  idemKey: string,
+): Promise<TrackStartRecord | null> {
+  const raw = await readSessionStart(env, imei);
+  if (!raw) {
+    log({
+      event: "track_session_changed_during_stop",
+      level: "info",
+      imei,
+      idemKey,
+      closedStartedAt,
+      phase: "stamp",
+    });
+    return null;
+  }
+  if (raw.stoppedAt !== undefined) {
+    // Already stamped: this Stop's own stamp on a retry, or another Stop's.
+    if (raw.stoppedAt !== closedAt) {
+      log({
+        event: "track_session_changed_during_stop",
+        level: "info",
+        imei,
+        idemKey,
+        closedStartedAt,
+        phase: "stamp",
+      });
+    }
+    return raw;
+  }
+  const lastStop = await readLastStop(env, imei);
+  const cutoff = Math.max(closedAt, lastStop?.closedAt ?? -Infinity);
+  const next = startsAfter(raw, cutoff);
+  // LEGACY(#350): a split ends the outing the pointer named; drop it.
+  if (next) delete next.previousStartedAt;
+  if (next) {
+    if (sameStartRecord(raw, next)) return raw; // a retry that finds it already split
+    await putJSON(env.TS_TRACKS, trackStartKey(imei), next, {
+      expirationTtl: openRecordTtl(next),
+    });
+    log({
+      event: "track_stop_splits_outing",
+      level: "info",
+      imei,
+      idemKey,
+      startedAt: closedStartedAt,
+      closedAt,
+      nextStartedAt: next.startedAt,
+      nextLegCount: next.legStarts?.length ?? 0,
+    });
+    return next;
+  }
+  // Stamp only a record that still holds a start at or before `closedAt` (the
+  // same guard as the cleanup). Otherwise it is the next outing, which a later
+  // Stop's tombstone has passed: leave it alone.
+  if (!outingStarts(raw).some((x) => x <= closedAt)) {
+    log({
+      event: "track_session_changed_during_stop",
+      level: "info",
+      imei,
+      idemKey,
+      closedStartedAt,
+      phase: "stamp",
+    });
+    return raw;
+  }
+  const stamped: TrackStartRecord = { startedAt: closedStartedAt, stoppedAt: closedAt };
+  // LEGACY(#350): remove 24 h after deploy
+  if (raw.previousStartedAt !== undefined) stamped.previousStartedAt = raw.previousStartedAt;
+  await putJSON(env.TS_TRACKS, trackStartKey(imei), stamped, {
+    expirationTtl: TRACK_START_TTL_SECONDS,
+  });
+  return stamped;
 }
 
 /**
@@ -485,6 +676,14 @@ export function formatInterval(sec: number): string {
   return `${Math.max(0, Math.floor(sec))}s`;
 }
 
+/** The "too brief" refusal text, with the interval hint (≤160 chars). */
+function tooBriefReply(n: number, intervalRecord: TrackIntervalRecord | null): string {
+  return withIntervalHint(
+    `Track too brief — ${n} breadcrumb${n === 1 ? "" : "s"}. Try longer or move sooner after Start.`,
+    intervalRecord,
+  );
+}
+
 export interface TrackSessionRecord {
   sessionId: string;
   imei: string;
@@ -496,15 +695,68 @@ export interface TrackSessionRecord {
   elevationGainM: number;
   durationSeconds: number;
   journalUrl: string | null;
-  rawKml: string;
+  /** Omitted when it would push the record past {@link TRACK_RECORD_MAX_BYTES}. */
+  rawKml?: string;
+}
+
+/** Largest serialised track record stored (KV allows 25 MiB per value). */
+export const TRACK_RECORD_MAX_BYTES = 20 * 1024 * 1024;
+
+/**
+ * Largest MapShare KML the Stop Track handler will parse (#350): 1 MiB of UTF-8.
+ * That is about 470 fixes, or about 16 h moving at 2-minute fixes; today's real
+ * drives are about 0.25 MiB. Parsing and checkpointing a far larger KML can push
+ * a Stop's CPU well past normal on the Workers Free plan, and an error makes
+ * Garmin retry a Stop that would fail again each time. Over the limit the Stop
+ * is refused with a short reply (still HTTP 200).
+ */
+export const TRACK_KML_MAX_BYTES = 1024 * 1024;
+
+/** Stored in the `track_kml` checkpoint in place of a KML over the limit. */
+interface TooLongKml {
+  tooLong: true;
+  bytes: number;
+  placemarks: number;
+}
+
+function isTooLongKml(v: unknown): v is TooLongKml {
+  return typeof v === "object" && v !== null && (v as { tooLong?: unknown }).tooLong === true;
+}
+
+/**
+ * Cheap fix count (no parse): one `<when>` per track point. MapShare's trailing
+ * LineString placemark has none, so this is not a `<Placemark` count.
+ */
+function countPlacemarks(kml: string): number {
+  let n = 0;
+  for (let i = kml.indexOf("<when>"); i !== -1; i = kml.indexOf("<when>", i + 1)) n++;
+  return n;
 }
 
 /** Persist a closed track session to TS_TRACKS KV. */
 export async function storeTrackRecord(env: Env, record: TrackSessionRecord): Promise<void> {
   const key = `track:${record.imei}:${record.sessionId}`;
-  await putJSON(env.TS_TRACKS, key, record, {
-    expirationTtl: TRACK_RECORD_TTL_SECONDS,
-  });
+  let serialized = JSON.stringify(record);
+  // A UTF-8 character is at most 3 bytes per UTF-16 unit, so skip the encoder
+  // when even that bound fits.
+  if (serialized.length * 3 > TRACK_RECORD_MAX_BYTES) {
+    const bytes = new TextEncoder().encode(serialized).length;
+    if (bytes > TRACK_RECORD_MAX_BYTES && record.rawKml !== undefined) {
+      log({
+        event: "track_raw_kml_omitted",
+        level: "warn",
+        imei: record.imei,
+        sessionId: record.sessionId,
+        rawKmlBytes: new TextEncoder().encode(record.rawKml).length,
+      });
+      serialized = JSON.stringify({ ...record, rawKml: undefined });
+    }
+  }
+  // Backstop only (#350): the 1 MiB TRACK_KML_MAX_BYTES guard in
+  // `handleStopTrack` now stops an oversized KML before the `track_kml`
+  // checkpoint stores it, so this limit should not be reached. A chunked
+  // MapShare fetch is the follow-up that will let long outings post again.
+  await env.TS_TRACKS.put(key, serialized, { expirationTtl: TRACK_RECORD_TTL_SECONDS });
 }
 
 /**
@@ -622,29 +874,12 @@ export async function handleStopTrack(
     }
     // Q6-A (#300): stamp the session stopped before anything can refuse or
     // fail, so a later `!note` is refused. A stamp failure must not block Stop.
-    // Only the session this Stop closes is stamped; an earlier-timestamped
-    // Stop that closes the previous outing leaves the new session open, and
-    // when the Stop shares the new Start's timestamp that Start is the
-    // spurious one, so it is stamped (and later cleared) instead.
-    // A Start with this Stop's own timestamp that landed after the window was
-    // resolved (record `{closedAt, previousStartedAt: window.startedAt}`) is
-    // the spurious one: retire it instead of the session it replaced.
-    const isRetired = (rec: TrackStartRecord | null): boolean =>
-      window.kind === "current" &&
-      rec !== null &&
-      rec.startedAt === closedAt &&
-      rec.previousStartedAt === window.startedAt;
-    let stampStartedAt: number | null = null;
-    if (window.kind === "stale") {
-      // Same timestamp, no earlier outing: retire that Start (stamp, tombstone)
-      // and say nothing.
-      stampStartedAt = window.currentStartedAt;
-    } else if (window.kind === "previous" && window.retireCurrent) {
-      stampStartedAt = window.currentStartedAt;
-    } else if (window.kind === "current") {
-      const rec = await readSessionStart(env, event.imei);
-      stampStartedAt = isRetired(rec) ? closedAt : window.startedAt;
-    }
+    // The Stop closes the whole outing (#350): starts after `closedAt` (legs
+    // that arrived out of order, or a Start that raced this Stop) are split off
+    // into the next outing, and an equal-timestamp Start is excluded and so
+    // stamped with the rest. LEGACY(#350): remove 24 h after deploy: a `previous`
+    // window (an old record, or an old stored window) leaves the newer session
+    // open and stamps it only when this Stop retires it.
     {
       // Written before any clear so a same-timestamp Start that arrives after
       // this Stop finished can still see it (recordSessionStart). Best-effort.
@@ -669,23 +904,51 @@ export async function handleStopTrack(
         });
       }
     }
-    if (stampStartedAt !== null) {
+    let afterSplit: TrackStartRecord | null = null;
+    if (window.kind !== "none") {
       try {
-        const stamped = await markSessionStopped(
-          env,
-          event.imei,
-          { startedAt: stampStartedAt },
-          closedAt,
-        );
-        if (!stamped) {
-          log({
-            event: "track_session_changed_during_stop",
-            level: "info",
-            imei: event.imei,
+        if (window.kind === "previous") {
+          // LEGACY(#350): remove 24 h after deploy
+          if (window.retireCurrent) {
+            // Starts after this Stop (a leg that resumed over the retired start)
+            // are the next outing: keep them instead of stamping them away.
+            const cur = await readSessionStart(env, event.imei);
+            const next =
+              cur && cur.startedAt === window.currentStartedAt ? startsAfter(cur, closedAt) : null;
+            if (next) delete next.previousStartedAt;
+            if (next) {
+              await putJSON(env.TS_TRACKS, trackStartKey(event.imei), next, {
+                expirationTtl: openRecordTtl(next),
+              });
+              afterSplit = next;
+            }
+            const stamped =
+              next !== null ||
+              (await markSessionStopped(
+                env,
+                event.imei,
+                { startedAt: window.currentStartedAt },
+                closedAt,
+              ));
+            if (!stamped) {
+              log({
+                event: "track_session_changed_during_stop",
+                level: "info",
+                imei: event.imei,
+                idemKey,
+                closedStartedAt: window.currentStartedAt,
+                phase: "stamp",
+              });
+            }
+          }
+        } else {
+          afterSplit = await splitOrStampAfterStop(
+            env,
+            event.imei,
+            window.kind === "current" ? window.startedAt : window.currentStartedAt,
+            closedAt,
             idemKey,
-            closedStartedAt: stampStartedAt,
-            phase: "stamp",
-          });
+          );
         }
       } catch (err) {
         log({
@@ -745,13 +1008,26 @@ export async function handleStopTrack(
     // Checkpointed (#219) so a replay reuses the same KML: the same pings, the
     // same metrics, and no second fetch that could fail or come back thinner
     // and send a refusal for a post that is already live.
-    let rawKml: string;
-    let pings: ReturnType<typeof parsePings>;
+    let kmlValue: string | TooLongKml;
+    let pings: ReturnType<typeof parsePings> = [];
     try {
-      rawKml = await withCheckpoint(env, idemKey, "track_kml", () =>
-        fetchMapShareKml(env, startedAt, closedAt),
-      );
-      pings = parsePings(rawKml);
+      // Size guard (#350): over TRACK_KML_MAX_BYTES only a small marker is
+      // checkpointed, so a retry replays it with no second fetch. An older
+      // checkpoint holds a plain string and still works.
+      kmlValue = await withCheckpoint<string | TooLongKml>(env, idemKey, "track_kml", async () => {
+        const kml = await fetchMapShareKml(env, startedAt, closedAt);
+        // UTF-8 bytes are never fewer than UTF-16 units, so a long string is
+        // over the limit without encoding it (no copy of a multi-MB body).
+        const bytes =
+          kml.length * 3 <= TRACK_KML_MAX_BYTES || kml.length > TRACK_KML_MAX_BYTES
+            ? kml.length
+            : new TextEncoder().encode(kml).length;
+        if (bytes > TRACK_KML_MAX_BYTES) {
+          return { tooLong: true, bytes, placemarks: countPlacemarks(kml) };
+        }
+        return kml;
+      });
+      if (!isTooLongKml(kmlValue)) pings = parsePings(kmlValue);
     } catch (err) {
       log({
         event: "track_fetch_failed",
@@ -777,6 +1053,45 @@ export async function handleStopTrack(
         });
       }
       throw err;
+    }
+
+    // A Stop already published (by older code, say) is honoured before the
+    // newer refusals: replay the checkpointed post and send its success SMS.
+    // A read failure counts as not published: the old refusal stands.
+    let alreadyPublished = false;
+    try {
+      alreadyPublished = await isCheckpointDone(env, idemKey, "track_publish");
+    } catch (err) {
+      log({
+        event: "track_publish_check_failed",
+        level: "warn",
+        imei: event.imei,
+        idemKey,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+
+    if (isTooLongKml(kmlValue) && !alreadyPublished) {
+      log({
+        event: "track_too_long",
+        level: "warn",
+        imei: event.imei,
+        idemKey,
+        kmlBytes: kmlValue.bytes,
+        placemarks: kmlValue.placemarks,
+      });
+      await sendReply(
+        event.imei,
+        [
+          withIntervalHint(
+            `Track too long to post (${kmlValue.placemarks} points). Nothing posted.`,
+            intervalRecord,
+          ),
+        ],
+        env,
+        { key: idemKey },
+      );
+      return { skipped: "too_long" };
     }
 
     if (pings.length === 0) {
@@ -815,21 +1130,29 @@ export async function handleStopTrack(
         idemKey,
         pingCount: 1,
       });
-      await sendReply(
-        event.imei,
-        [
-          withIntervalHint(
-            "Track too brief — 1 breadcrumb. Try longer or move sooner after Start.",
-            intervalRecord,
-          ),
-        ],
-        env,
-        { key: idemKey },
-      );
+      await sendReply(event.imei, [tooBriefReply(1, intervalRecord)], env, { key: idemKey });
       return { skipped: "too_brief" };
     }
 
     const metrics = computeMetrics(pings);
+    // Tiny trip (#350): a Start and Stop under 2 minutes at one spot, such as a
+    // car restart, is not an outing. Refused like the one-point case; the record
+    // stays stamped so a second Stop can still use the notes (D15).
+    if (!alreadyPublished && metrics.durationSeconds < 120 && metrics.distanceKm < STATIONARY_KM) {
+      log({
+        event: "track_too_brief",
+        level: "warn",
+        imei: event.imei,
+        idemKey,
+        pingCount: metrics.pingCount,
+        elapsedSeconds: metrics.durationSeconds,
+        distanceKm: metrics.distanceKm,
+      });
+      await sendReply(event.imei, [tooBriefReply(metrics.pingCount, intervalRecord)], env, {
+        key: idemKey,
+      });
+      return { skipped: "too_brief" };
+    }
     const sampling = samplingAssessment(pings, metrics);
     if (sampling.undersampled) {
       log({
@@ -953,7 +1276,7 @@ export async function handleStopTrack(
         elevationGainM: metrics.elevation.gainM,
         durationSeconds: metrics.durationSeconds,
         journalUrl: post.url,
-        rawKml,
+        rawKml: typeof kmlValue === "string" ? kmlValue : undefined,
       });
     } catch (err) {
       // A store failure comes after the commit, so "publish failed" would be
@@ -1007,50 +1330,59 @@ export async function handleStopTrack(
       env,
       { key: idemKey },
     );
-    // Clear only the session this Stop closed (#342). A Start for the next
+    // Clear only the outing this Stop closed (#342, #350). A Start for the next
     // outing may have landed while the handler ran; re-read before each
-    // destructive step and leave a changed record alone. KV has no
-    // compare-and-set and KV reads can be about 60 s stale, so the guards narrow the
-    // races but do not close them; #153 is the durable fix.
+    // destructive step and leave a record with later starts alone. KV has no
+    // compare-and-set and KV reads can be about 60 s stale, so the guards narrow
+    // the races but do not close them; #153 is the durable fix.
     //
-    // current / retired-current: clear the start marker so the next Stop Track
-    // without a fresh mc 10 refuses with "no active session", and remove the
-    // notes and post links inside the closed window. previous (real new outing open): keep the new session and its
-    // notes, and only forget `previousStartedAt` so a second stale Stop cannot
-    // post this outing twice.
+    // The record is deleted only when the rebase leaves no start after this Stop
+    // and it does not start after `closedAt` (a later outing's stamped record is
+    // kept for its own second Stop). An open record is rewritten only to persist
+    // a rebase. The tombstone stays (24 h TTL): it hides a late same-timestamp or
+    // older Start. The notes and post links inside the closed window are always
+    // cleared.
     // Best-effort throughout (#342): the success reply is already sent, so a
     // throw here would leave `publish_track` incomplete and a re-delivery would
     // send the SMS again. The 24h TTLs and the next session's prune are the
     // backstop.
     try {
-      const rec = await readSessionStart(env, event.imei);
-      if (window.kind === "previous" && !window.retireCurrent) {
-        await dropPreviousStart(env, event.imei, window.currentStartedAt);
-        // The tombstone's startedAt lowered the notes floor for a retry; the
-        // outing is done, so let the next append prune its entries.
-        const last = await readLastStop(env, event.imei);
-        if (last && last.closedAt === closedAt) {
-          await env.TS_TRACKS.delete(trackLastStopKey(event.imei));
-        }
+      if (window.kind === "previous") {
+        // LEGACY(#350): remove 24 h after deploy
+        await legacyPreviousCleanup(env, event.imei, idemKey, window, closedAt);
       } else {
-        const mine =
-          window.kind === "previous"
-            ? rec !== null && rec.startedAt === window.currentStartedAt
-            : rec !== null && (rec.startedAt === window.startedAt || isRetired(rec));
-        if (mine) {
-          await clearSessionStart(env, event.imei);
-          try {
-            await clearTrackNotesBetween(env, event.imei, window.startedAt, closedAt);
-          } catch (err) {
-            log({
-              event: "track_notes_clear_failed",
-              level: "warn",
-              imei: event.imei,
-              idemKey,
-              error: err instanceof Error ? err.message : String(err),
-            });
+        const rec = await readSessionStart(env, event.imei);
+        const lastStop = await readLastStop(env, event.imei);
+        const cutoff = Math.max(closedAt, lastStop?.closedAt ?? -Infinity);
+        if (rec) {
+          const r = rebaseStartRecord(rec, cutoff);
+          if (r.kind === "closed") {
+            if (rec.startedAt <= closedAt) await clearSessionStart(env, event.imei);
+          } else {
+            const rebased: TrackStartRecord = { startedAt: r.startedAt };
+            if (r.legStarts.length > 0) rebased.legStarts = r.legStarts;
+            // LEGACY(#350): remove 24 h after deploy
+            // Drop the pointer to the outing this Stop just closed, so it cannot
+            // post twice through this pointer (an old stored `current` window over an old-code record),
+            // and drop it whenever the rebase promoted a later leg: that record is
+            // the next outing, and the split never carries the pointer either.
+            if (
+              rec.previousStartedAt !== undefined &&
+              rec.previousStartedAt !== window.startedAt &&
+              rebased.startedAt === rec.startedAt
+            )
+              rebased.previousStartedAt = rec.previousStartedAt;
+            if (!sameStartRecord(rec, rebased)) {
+              await putJSON(env.TS_TRACKS, trackStartKey(event.imei), rebased, {
+                expirationTtl: openRecordTtl(rebased),
+              });
+            }
           }
-        } else {
+        }
+        if (
+          !(rec === null && afterSplit === null) &&
+          !(rec && afterSplit && sameStartRecord(rec, afterSplit))
+        ) {
           log({
             event: "track_session_changed_during_stop",
             level: "info",
@@ -1059,13 +1391,17 @@ export async function handleStopTrack(
             closedStartedAt: window.startedAt,
             phase: "clear",
           });
-          // A newer session replaced this one and remembers it as `previous`:
-          // forget the pointer so a later stale Stop cannot post it again.
-          const pointsAtClosed =
-            window.kind === "previous" ? window.currentStartedAt : window.startedAt;
-          if (rec && rec.previousStartedAt === pointsAtClosed) {
-            await dropPreviousStart(env, event.imei, rec.startedAt);
-          }
+        }
+        try {
+          await clearTrackNotesBetween(env, event.imei, window.startedAt, closedAt);
+        } catch (err) {
+          log({
+            event: "track_notes_clear_failed",
+            level: "warn",
+            imei: event.imei,
+            idemKey,
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
       }
     } catch (err) {
@@ -1079,6 +1415,56 @@ export async function handleStopTrack(
     }
     return { sessionId, journalUrl };
   });
+}
+
+/**
+ * LEGACY(#350): remove 24 h after deploy. Cleanup after a `previous` window
+ * (an old record or an old stored window), as before #350. The tombstone is
+ * deleted only here: the open outing starts after `closedAt`, so nothing needs
+ * it, and the next append may prune the closed outing's entries.
+ */
+async function legacyPreviousCleanup(
+  env: Env,
+  imei: string,
+  idemKey: string,
+  window: Extract<StopWindow, { kind: "previous" }>,
+  closedAt: number,
+): Promise<void> {
+  const rec = await readSessionStart(env, imei);
+  if (!window.retireCurrent) {
+    await dropPreviousStart(env, imei, window.currentStartedAt);
+    const last = await readLastStop(env, imei);
+    if (last && last.closedAt === closedAt) {
+      await env.TS_TRACKS.delete(trackLastStopKey(imei));
+    }
+    return;
+  }
+  if (rec !== null && rec.startedAt === window.currentStartedAt) {
+    await clearSessionStart(env, imei);
+    try {
+      await clearTrackNotesBetween(env, imei, window.startedAt, closedAt);
+    } catch (err) {
+      log({
+        event: "track_notes_clear_failed",
+        level: "warn",
+        imei,
+        idemKey,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  } else {
+    log({
+      event: "track_session_changed_during_stop",
+      level: "info",
+      imei,
+      idemKey,
+      closedStartedAt: window.startedAt,
+      phase: "clear",
+    });
+    if (rec && rec.previousStartedAt === window.currentStartedAt) {
+      await dropPreviousStart(env, imei, rec.startedAt);
+    }
+  }
 }
 
 /**

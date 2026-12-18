@@ -10,7 +10,12 @@ import {
 import { getJSON, putJSON } from "../adapters/storage/kv.js";
 import type { GarminEvent, ProviderWatch } from "./types.js";
 import type { SamplingAssessment, TrackMetrics } from "./track-metrics.js";
-import { withCheckpoint, sha256Hex, IDEMPOTENCY_TTL_SECONDS } from "./idempotency.js";
+import {
+  withCheckpoint,
+  isCheckpointDone,
+  sha256Hex,
+  IDEMPOTENCY_TTL_SECONDS,
+} from "./idempotency.js";
 import { fetchMapShareKml, parsePings } from "../adapters/location/mapshare.js";
 import { computeMetrics, samplingAssessment, STATIONARY_KM } from "./track-metrics.js";
 import { generateTrackNarrative } from "./narrative.js";
@@ -34,6 +39,21 @@ import {
 
 const TRACK_RECORD_TTL_SECONDS = 60 * 60 * 24 * 365;
 const TRACK_START_TTL_SECONDS = 60 * 60 * 24;
+
+/**
+ * TTL for a rewritten OPEN start record (#350): the 24 h restart deadline counts
+ * from the newest start left in it, not from the rewrite. KV's minimum is 60 s,
+ * so an already-late record is written with 60. Device time and Worker time can
+ * differ a little; that only shifts the deadline by the same amount.
+ */
+function openRecordTtl(rec: TrackStartRecord): number {
+  const starts = outingStarts(rec);
+  const newest = starts[starts.length - 1];
+  if (newest === undefined) return TRACK_START_TTL_SECONDS;
+  const left = Math.floor(TRACK_START_TTL_SECONDS - (Date.now() - newest) / 1000);
+  // Capped so a device clock running ahead cannot keep a record past ~25 h.
+  return Math.min(TRACK_START_TTL_SECONDS + 3600, Math.max(60, left));
+}
 const TRACK_INTERVAL_TTL_SECONDS = 60 * 60 * 24;
 /** Diagnostic history outlives the interval latch: a field test can span days. */
 const TRACK_EVENTS_TTL_SECONDS = 60 * 60 * 24 * 7;
@@ -333,7 +353,7 @@ export async function dropPreviousStart(
   if (rec.stoppedAt !== undefined) next.stoppedAt = rec.stoppedAt;
   if (Array.isArray(rec.legStarts) && rec.legStarts.length > 0) next.legStarts = rec.legStarts;
   await putJSON(env.TS_TRACKS, trackStartKey(imei), next, {
-    expirationTtl: TRACK_START_TTL_SECONDS,
+    expirationTtl: next.stoppedAt === undefined ? openRecordTtl(next) : TRACK_START_TTL_SECONDS,
   });
   return true;
 }
@@ -520,10 +540,12 @@ async function splitOrStampAfterStop(
   const lastStop = await readLastStop(env, imei);
   const cutoff = Math.max(closedAt, lastStop?.closedAt ?? -Infinity);
   const next = startsAfter(raw, cutoff);
+  // LEGACY(#350): a split ends the outing the pointer named; drop it.
+  if (next) delete next.previousStartedAt;
   if (next) {
     if (sameStartRecord(raw, next)) return raw; // a retry that finds it already split
     await putJSON(env.TS_TRACKS, trackStartKey(imei), next, {
-      expirationTtl: TRACK_START_TTL_SECONDS,
+      expirationTtl: openRecordTtl(next),
     });
     log({
       event: "track_stop_splits_outing",
@@ -679,6 +701,34 @@ export interface TrackSessionRecord {
 /** Largest serialised track record stored (KV allows 25 MiB per value). */
 export const TRACK_RECORD_MAX_BYTES = 20 * 1024 * 1024;
 
+/**
+ * Largest MapShare KML the Stop Track handler will parse (#350): 1 MiB of UTF-8.
+ * That is about 470 fixes, or about 16 h moving at 2-minute fixes; today's real
+ * drives are about 0.25 MiB. Parsing and checkpointing a far larger KML can push
+ * a Stop's CPU well past normal on the Workers Free plan, and an error makes
+ * Garmin retry a Stop that would fail again each time. Over the limit the Stop
+ * is refused with a short reply (still HTTP 200).
+ */
+export const TRACK_KML_MAX_BYTES = 1024 * 1024;
+
+/** Stored in the `track_kml` checkpoint in place of a KML over the limit. */
+interface TooLongKml {
+  tooLong: true;
+  bytes: number;
+  placemarks: number;
+}
+
+function isTooLongKml(v: unknown): v is TooLongKml {
+  return typeof v === "object" && v !== null && (v as { tooLong?: unknown }).tooLong === true;
+}
+
+/** Cheap `<Placemark` count (no parse). */
+function countPlacemarks(kml: string): number {
+  let n = 0;
+  for (let i = kml.indexOf("<Placemark"); i !== -1; i = kml.indexOf("<Placemark", i + 1)) n++;
+  return n;
+}
+
 /** Persist a closed track session to TS_TRACKS KV. */
 export async function storeTrackRecord(env: Env, record: TrackSessionRecord): Promise<void> {
   const key = `track:${record.imei}:${record.sessionId}`;
@@ -698,9 +748,10 @@ export async function storeTrackRecord(env: Env, record: TrackSessionRecord): Pr
       serialized = JSON.stringify({ ...record, rawKml: undefined });
     }
   }
-  // Covers the store only (#350, foreman Q2 A): the `track_kml` checkpoint still
-  // holds the raw KML in the idem record, so above about 25 MiB the post fails
-  // at that checkpoint, before this guard runs.
+  // Backstop only (#350): the 1 MiB TRACK_KML_MAX_BYTES guard in
+  // `handleStopTrack` now stops an oversized KML before the `track_kml`
+  // checkpoint stores it, so this limit should not be reached. A chunked
+  // MapShare fetch is the follow-up that will let long outings post again.
   await env.TS_TRACKS.put(key, serialized, { expirationTtl: TRACK_RECORD_TTL_SECONDS });
 }
 
@@ -863,7 +914,7 @@ export async function handleStopTrack(
             if (next) delete next.previousStartedAt;
             if (next) {
               await putJSON(env.TS_TRACKS, trackStartKey(event.imei), next, {
-                expirationTtl: TRACK_START_TTL_SECONDS,
+                expirationTtl: openRecordTtl(next),
               });
               afterSplit = next;
             }
@@ -953,13 +1004,22 @@ export async function handleStopTrack(
     // Checkpointed (#219) so a replay reuses the same KML: the same pings, the
     // same metrics, and no second fetch that could fail or come back thinner
     // and send a refusal for a post that is already live.
-    let rawKml: string;
-    let pings: ReturnType<typeof parsePings>;
+    let kmlValue: string | TooLongKml;
+    let pings: ReturnType<typeof parsePings> = [];
     try {
-      rawKml = await withCheckpoint(env, idemKey, "track_kml", () =>
-        fetchMapShareKml(env, startedAt, closedAt),
-      );
-      pings = parsePings(rawKml);
+      // Size guard (#350): over TRACK_KML_MAX_BYTES only a small marker is
+      // checkpointed, so a retry replays it with no second fetch. An older
+      // checkpoint holds a plain string and still works.
+      kmlValue = await withCheckpoint<string | TooLongKml>(env, idemKey, "track_kml", async () => {
+        const kml = await fetchMapShareKml(env, startedAt, closedAt);
+        const bytes =
+          kml.length * 3 <= TRACK_KML_MAX_BYTES ? kml.length : new TextEncoder().encode(kml).length;
+        if (bytes > TRACK_KML_MAX_BYTES) {
+          return { tooLong: true, bytes, placemarks: countPlacemarks(kml) };
+        }
+        return kml;
+      });
+      if (!isTooLongKml(kmlValue)) pings = parsePings(kmlValue);
     } catch (err) {
       log({
         event: "track_fetch_failed",
@@ -985,6 +1045,33 @@ export async function handleStopTrack(
         });
       }
       throw err;
+    }
+
+    // A Stop already published (by older code, say) is honoured before the
+    // newer refusals: replay the checkpointed post and send its success SMS.
+    const alreadyPublished = await isCheckpointDone(env, idemKey, "track_publish");
+
+    if (isTooLongKml(kmlValue) && !alreadyPublished) {
+      log({
+        event: "track_too_long",
+        level: "warn",
+        imei: event.imei,
+        idemKey,
+        kmlBytes: kmlValue.bytes,
+        placemarks: kmlValue.placemarks,
+      });
+      await sendReply(
+        event.imei,
+        [
+          withIntervalHint(
+            `Track too long to post (${kmlValue.placemarks} points). Nothing posted.`,
+            intervalRecord,
+          ),
+        ],
+        env,
+        { key: idemKey },
+      );
+      return { skipped: "too_long" };
     }
 
     if (pings.length === 0) {
@@ -1031,7 +1118,7 @@ export async function handleStopTrack(
     // Tiny trip (#350): a Start and Stop under 2 minutes at one spot, such as a
     // car restart, is not an outing. Refused like the one-point case; the record
     // stays stamped so a second Stop can still use the notes (D15).
-    if (metrics.durationSeconds < 120 && metrics.distanceKm < STATIONARY_KM) {
+    if (!alreadyPublished && metrics.durationSeconds < 120 && metrics.distanceKm < STATIONARY_KM) {
       log({
         event: "track_too_brief",
         level: "warn",
@@ -1169,7 +1256,7 @@ export async function handleStopTrack(
         elevationGainM: metrics.elevation.gainM,
         durationSeconds: metrics.durationSeconds,
         journalUrl: post.url,
-        rawKml,
+        rawKml: typeof kmlValue === "string" ? kmlValue : undefined,
       });
     } catch (err) {
       // A store failure comes after the commit, so "publish failed" would be
@@ -1256,12 +1343,18 @@ export async function handleStopTrack(
             if (r.legStarts.length > 0) rebased.legStarts = r.legStarts;
             // LEGACY(#350): remove 24 h after deploy
             // Drop the pointer to the outing this Stop just closed, so it cannot
-            // post twice (an old stored `current` window over an old-code record).
-            if (rec.previousStartedAt !== undefined && rec.previousStartedAt !== window.startedAt)
+            // post twice (an old stored `current` window over an old-code record),
+            // and drop it whenever the rebase promoted a later leg: that record is
+            // the next outing, and the split never carries the pointer either.
+            if (
+              rec.previousStartedAt !== undefined &&
+              rec.previousStartedAt !== window.startedAt &&
+              rebased.startedAt === rec.startedAt
+            )
               rebased.previousStartedAt = rec.previousStartedAt;
             if (!sameStartRecord(rec, rebased)) {
               await putJSON(env.TS_TRACKS, trackStartKey(event.imei), rebased, {
-                expirationTtl: TRACK_START_TTL_SECONDS,
+                expirationTtl: openRecordTtl(rebased),
               });
             }
           }

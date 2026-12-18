@@ -144,7 +144,9 @@ starts after it off as the next open outing (`track_stop_splits_outing`). The
 `track_last_stop:<imei>` tombstone records the last Stop; every read of
 `track_start` is rebased against it, and a Start older than its `closedAt` is
 ignored (`older_than_stop`). A session whose points span under 120 s and under
-0.2 km is refused with the "too brief" reply. Old `previousStartedAt` records
+0.2 km is refused with the "too brief" reply, and a MapShare KML over 1 MiB is
+refused before parsing ("too long", `track_too_long`; the checkpoint keeps only
+a small marker). Old `previousStartedAt` records
 keep a LEGACY(#350) path for 24–48 h. Design: PRD §8 D15 and D18. Other tracking codes (mc=0, mc=11) are not dispatched; a nonzero
 `status.intervalChange` is latched for refusal hints. Design:
 [`superpowers/specs/archived/2026-09/2026-05-01-tracking-session-artifacts-design.md`](superpowers/specs/archived/2026-09/2026-05-01-tracking-session-artifacts-design.md).

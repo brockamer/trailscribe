@@ -135,6 +135,16 @@ export async function writeRecord(
   });
 }
 
+/** True when `opName` has a completed checkpoint for `idemKey` (read-only). */
+export async function isCheckpointDone(
+  env: Env,
+  idemKey: string,
+  opName: OpName,
+): Promise<boolean> {
+  const record = await readRecord(env, idemKey);
+  return record?.completedOps?.includes(opName) ?? false;
+}
+
 /**
  * Wrap a side-effecting op so it runs at most once per idempotency key.
  *

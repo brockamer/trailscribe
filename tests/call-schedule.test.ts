@@ -54,6 +54,24 @@ describe("nextWake", () => {
       now - 2 * DAY + 7 * DAY,
     );
   });
+  it("an old record whose audio delete keeps failing backs off 10 min, not 7d past-due", () => {
+    expect(nextWake(rec({ receivedAt: now - 8 * DAY, audioKey: "call/x.wav" }), now)).toBe(
+      now + 600000,
+    );
+  });
+  it("a non-terminal record ignores terminal-only duties", () => {
+    const base = {
+      imei: "123456789012345",
+      reported: false,
+      audioKey: "call/x.wav",
+      sid: "CA1",
+      receivedAt: now - 8 * DAY,
+    };
+    expect(
+      nextWake(rec({ ...base, stage: "dial_submitted", claimed: true, deadline: now + 7000 }), now),
+    ).toBe(now + 7000);
+    expect(nextWake(rec({ ...base, stage: "admitted", claimed: false }), now)).toBe(now + 1000);
+  });
   it("fully settled record wakes at receivedAt + 7d", () => {
     const r = rec();
     expect(nextWake(r, now)).toBe(r.receivedAt + 7 * DAY);

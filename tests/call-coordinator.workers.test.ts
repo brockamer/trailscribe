@@ -1281,17 +1281,20 @@ it("next deadline: a settled record sleeps until receivedAt + 7d, not 60 s", asy
 });
 it("next deadline: a past duty is floored at now + 1 s, not a hot loop", async () => {
   const s = stub();
-  await seed(s, settled({ receivedAt: Date.now() - 8 * 86400000, audioKey: "call/x.wav" }));
-  const { start, alarm } = await runAlarm(s, async (instance) => {
-    // audio delete fails, so the record and its past 7 d duty remain
-    (instance as unknown as { env: { TS_CALL_AUDIO: unknown } }).env.TS_CALL_AUDIO = {
-      delete: async () => {
-        throw new Error("r2 down");
-      },
-    };
+  // The alarm finishes this record mid-run: it turns terminal, unreported, imei set,
+  // so nextWake returns "now" and only the floor keeps the alarm from moving to the past.
+  await seed(s, {
+    ...record(),
+    stage: "audio_ready",
+    step: "script",
+    claimed: true,
+    deadline: Date.now() - 60000,
+    sid: "CA" + "1".repeat(32),
   });
-  expect(alarm).toBeGreaterThanOrEqual(start + 1000);
-  expect(alarm).toBeLessThan(start + 5000);
+  const { start, alarm } = await runAlarm(s);
+  expect(alarm).not.toBeNull();
+  expect(alarm!).toBeGreaterThanOrEqual(start + 1000);
+  expect(alarm!).toBeLessThan(start + 5000);
 });
 it("next deadline: keeps an earlier alarm set during the run", async () => {
   const s = stub();

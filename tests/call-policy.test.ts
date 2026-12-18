@@ -1,6 +1,7 @@
 import { it, expect } from "vitest";
 import {
   admissionRefusal,
+  constantTimeEqual,
   destinationRefusal,
   estimateCallMicroUsd,
 } from "../src/core/call/policy.js";
@@ -54,3 +55,11 @@ it("refuses exchange 976", () => expect(destinationRefusal("+12029765550")).toBe
 it.each(["+1202555012", "2025550123"])("fails closed on malformed input %s", (n) =>
   expect(destinationRefusal(n)).toBe(REFUSAL),
 );
+
+it("constantTimeEqual compares equal, unequal and different-length strings", async () => {
+  expect(await constantTimeEqual("abc", "abc")).toBe(true);
+  expect(await constantTimeEqual("abc", "abd")).toBe(false);
+  expect(await constantTimeEqual("abc", "abcd")).toBe(false);
+  expect(await constantTimeEqual("", "")).toBe(true);
+  expect(await constantTimeEqual("", "a")).toBe(false);
+});

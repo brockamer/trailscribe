@@ -72,3 +72,22 @@ export function destinationRefusal(e164: string): string | undefined {
     ["456", "700", "710", "950", "958", "959", "976"].includes(npa);
   return denied ? DESTINATION_REFUSAL : undefined;
 }
+
+/**
+ * Compares two secrets without an early exit: both are hashed with SHA-256 and
+ * all 32 digest bytes are XOR-folded. The compare loop runs over fixed-length
+ * digests, so its timing does not depend on input length or on where the inputs
+ * differ (hashing time may still vary with input length).
+ */
+export async function constantTimeEqual(a: string, b: string): Promise<boolean> {
+  const enc = new TextEncoder();
+  const [x, y] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(a)),
+    crypto.subtle.digest("SHA-256", enc.encode(b)),
+  ]);
+  const xa = new Uint8Array(x);
+  const ya = new Uint8Array(y);
+  let diff = 0;
+  for (let i = 0; i < xa.length; i++) diff |= xa[i]! ^ ya[i]!;
+  return diff === 0;
+}

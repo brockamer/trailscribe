@@ -4,7 +4,7 @@ import type { Env } from "../../env.js";
 import { parseCallConfig, type CallConfig } from "./config.js";
 import type { CallRecord, CallRequest, CallTotals, CallOutcome } from "./types.js";
 import { nextWake } from "./schedule.js";
-import { admissionRefusal, estimateCallMicroUsd } from "./policy.js";
+import { admissionRefusal, constantTimeEqual, estimateCallMicroUsd } from "./policy.js";
 import {
   callScriptRequest,
   generateCallScript,
@@ -94,7 +94,7 @@ export class CallCoordinator {
         !r ||
         r.stage === "terminal" ||
         !r.mediaToken ||
-        r.mediaToken !== u.searchParams.get("token") ||
+        !(await constantTimeEqual(r.mediaToken, u.searchParams.get("token") ?? "")) ||
         Date.now() > r.receivedAt + MEDIA_TTL_MS ||
         !r.audioKey
       )
@@ -624,7 +624,12 @@ export class CallCoordinator {
   private async event(data: Record<string, string>): Promise<Response> {
     const r = await this.state.storage.get<CallRecord>("call:" + data.key);
     const tokenHash = await sha256Hex(data.token ?? "");
-    if (!r || !r.tokenHash || r.tokenHash !== tokenHash || r.stage === "terminal")
+    if (
+      !r ||
+      !r.tokenHash ||
+      !(await constantTimeEqual(r.tokenHash, tokenHash)) ||
+      r.stage === "terminal"
+    )
       return new Response(null, { status: 404 });
     const c = this.config();
     if (
@@ -641,6 +646,8 @@ export class CallCoordinator {
       bound = false;
       if (
         current.stage === "terminal" ||
+        // Plain compare: re-checks a digest already matched in constant time above (it can
+        // differ only if a redial rotated the stored hash); change() cannot await.
         current.tokenHash !== tokenHash ||
         (current.sid && current.sid !== data.CallSid)
       )

@@ -693,3 +693,32 @@ describe("Worker /garmin/ipc — media_event diagnostic (Outbound V4, #282)", ()
     expect(media?.mediaBytesLength).toBe(1_050_000);
   });
 });
+
+describe("Worker /garmin/ipc — bad_json keeps the body out of the logs (#340 D6)", () => {
+  test("a malformed !call body logs the omitted marker and no number or note", async () => {
+    const spies = [
+      vi.spyOn(console, "log").mockImplementation(() => undefined),
+      vi.spyOn(console, "warn").mockImplementation(() => undefined),
+      vi.spyOn(console, "error").mockImplementation(() => undefined),
+    ];
+    const res = await app.request(
+      "/garmin/ipc",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-outbound-auth-token": env.GARMIN_INBOUND_TOKEN,
+        },
+        body: '{"freeText": "!call 2025550123 PRIVATE',
+      },
+      env,
+    );
+    expect(res.status).toBe(200);
+    const lines = spies.flatMap((s) => s.mock.calls.map((a) => String(a[0])));
+    const bad = lines.filter((l) => l.includes("bad_json"));
+    expect(bad).toHaveLength(1);
+    expect(bad[0]).toContain("[omitted: malformed JSON]");
+    expect(lines.join("\n")).not.toMatch(/\d{7,}/);
+    expect(lines.join("\n")).not.toContain("PRIVATE");
+  });
+});

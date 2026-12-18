@@ -1,0 +1,307 @@
+<!doctype html>
+<!--
+  TrailScribe field quick reference (#351). One US Letter page.
+  Source of truth for the text: docs/field-commands.md and src/core/grammar.ts.
+  Text: ASD-STE100. Command syntax passes through verbatim.
+  Build: scripts/build-quick-reference.sh (writes the PDF next to this file).
+  Do not put private data here: no addresses, IMEIs, phone numbers, aliases or codes.
+-->
+<html lang="en" data-call="inactive">
+  <head>
+    <meta charset="utf-8" />
+    <title>TrailScribe — Field Quick Reference</title>
+    <link rel="stylesheet" href="quick-reference.css" />
+  </head>
+  <body>
+    <main class="sheet">
+      <header class="masthead">
+        <div class="brand">
+          <p class="kicker">TrailScribe · Field card</p>
+          <h1>Field Quick Reference</h1>
+        </div>
+        <aside class="sos" aria-label="Safety">
+          <p class="sos-head">SOS</p>
+          <p>Use the Garmin SOS function. TrailScribe is not a safety&nbsp;system.</p>
+        </aside>
+      </header>
+
+      <ol class="steps" aria-label="Send a command">
+        <li><b>Address</b>Send to the TrailScribe contact.</li>
+        <li>
+          <b>Start with&nbsp;<code>!</code></b
+          >Use upper or lower case.
+        </li>
+        <li><b>Include Location: off</b>TrailScribe gets the position from Garmin.</li>
+        <li><b>Wait</b>The reply arrives when the device checks for&nbsp;mail.</li>
+      </ol>
+
+      <div class="legend" aria-label="Tags">
+        <span class="key"><span class="tag">Public</span>publishes to the journal</span>
+        <span class="key"><span class="tag">AI</span>uses the daily AI limit</span>
+        <span class="key"><span class="tag fix">Fix</span>needs a GPS fix</span>
+        <span class="opt"><code>[ ]</code> optional&ensp;<code>&lt; &gt;</code> you supply</span>
+      </div>
+
+      <section class="commands">
+        <div class="col">
+          <section class="group">
+            <h2>Journal</h2>
+            <dl>
+              <div class="cmd">
+                <dt>
+                  <code><b>!post</b> [note]</code><i class="tag">Public</i><i class="tag">AI</i>
+                </dt>
+                <dd>Writes and publishes a post. The reply has the link.</dd>
+              </div>
+              <div class="cmd">
+                <dt>
+                  <code><b>!postimg</b> [caption]</code><i class="tag">Public</i
+                  ><i class="tag">AI</i>
+                </dt>
+                <dd>Adds an AI image to a <code>!post</code>. The reply arrives later.</dd>
+              </div>
+              <div class="cmd">
+                <dt>
+                  <code><b>!note</b> &lt;text&gt;</code><i class="tag">Public</i>
+                </dt>
+                <dd>
+                  Adds a note to the track post. Use only between Start&nbsp;Track and
+                  Stop&nbsp;Track.
+                </dd>
+              </div>
+            </dl>
+          </section>
+
+          <section class="group">
+            <h2>Messages</h2>
+            <dl>
+              <div class="cmd">
+                <dt>
+                  <code
+                    ><b>!mail</b> to:&lt;address&gt; [subj:&lt;subject&gt;]
+                    [body:&lt;text&gt;]</code
+                  >
+                </dt>
+                <dd>
+                  Sends an email. Short keys: <code>t:</code> <code>s:</code> <code>b:</code>. Keep
+                  this order.
+                </dd>
+              </div>
+              <div class="cmd">
+                <dt>
+                  <code><b>!share</b> to:&lt;address|alias&gt; &lt;note&gt;</code>
+                </dt>
+                <dd>Sends one email with your note, the place, weather and map&nbsp;links.</dd>
+              </div>
+              <div class="cmd">
+                <dt>
+                  <code><b>!blast</b> &lt;note&gt;</code>
+                </dt>
+                <dd>Sends the same email to each address in the <code>all</code> group.</dd>
+              </div>
+              <div class="cmd call">
+                <dt>
+                  <code><b>!call</b> &lt;US number&gt; &lt;note&gt;</code><i class="tag">AI</i>
+                  <i class="state">Not active yet</i>
+                </dt>
+                <dd>A voice reads your note in a call. It records no reply.</dd>
+              </div>
+            </dl>
+          </section>
+
+          <section class="group">
+            <h2>Field log <em>private</em></h2>
+            <dl>
+              <div class="cmd">
+                <dt>
+                  <code><b>!drop</b> &lt;note&gt;</code>
+                </dt>
+                <dd>Records a private log entry with the time and position.</dd>
+              </div>
+              <div class="cmd">
+                <dt>
+                  <code><b>!brief</b> [Nd]</code><i class="tag">AI</i>
+                </dt>
+                <dd>
+                  Gives a summary of your log for 24&nbsp;hours. <code>!brief 3d</code>:
+                  3&nbsp;days.
+                </dd>
+              </div>
+            </dl>
+          </section>
+          <section class="group">
+            <h2>Tasks</h2>
+            <dl>
+              <div class="cmd">
+                <dt>
+                  <code><b>!todo</b> &lt;task&gt;</code>
+                </dt>
+                <dd>Adds the task to your Todoist list. The reply has the task link.</dd>
+              </div>
+            </dl>
+          </section>
+        </div>
+
+        <div class="col">
+          <section class="group">
+            <h2>Location</h2>
+            <dl>
+              <div class="cmd">
+                <dt>
+                  <code><b>!where</b></code
+                  ><i class="tag">Fix</i>
+                </dt>
+                <dd>Gives the place name and a map link for your last position.</dd>
+              </div>
+              <div class="cmd">
+                <dt>
+                  <code><b>!weather</b></code
+                  ><i class="tag">Fix</i>
+                </dt>
+                <dd>
+                  Gives the weather at your position. Example: <code>42°F, 8mph, clear</code>.
+                </dd>
+              </div>
+            </dl>
+          </section>
+
+          <section class="group">
+            <h2>Questions</h2>
+            <dl>
+              <div class="cmd">
+                <dt>
+                  <code><b>!ai</b> &lt;question&gt;</code><i class="tag">AI</i>
+                </dt>
+                <dd>Gives an answer to a question. A long answer goes to email.</dd>
+              </div>
+              <div class="cmd">
+                <dt>
+                  <code><b>!camp</b> &lt;question&gt;</code><i class="tag">AI</i>
+                </dt>
+                <dd>Gives data about camps, water and terrain. The data can be&nbsp;old.</dd>
+              </div>
+            </dl>
+          </section>
+
+          <section class="group">
+            <h2>System</h2>
+            <dl class="mini">
+              <div>
+                <dt>
+                  <code><b>!ping</b></code>
+                </dt>
+                <dd>Replies <code>pong</code> when TrailScribe&nbsp;operates.</dd>
+              </div>
+              <div>
+                <dt>
+                  <code><b>!help</b></code>
+                </dt>
+                <dd>Shows the command list on the device.</dd>
+              </div>
+              <div>
+                <dt>
+                  <code><b>!cost</b></code>
+                </dt>
+                <dd>Shows this month’s requests, tokens and&nbsp;cost.</dd>
+              </div>
+            </dl>
+          </section>
+          <section class="group rules">
+            <h2>Rules</h2>
+            <ul>
+              <li>
+                TrailScribe ignores messages that do not start with <code>!</code>. Send personal
+                messages as usual.
+              </li>
+              <li>
+                A command with no text gets a usage line. An unknown command gets
+                <code>Try&nbsp;!help</code>.
+              </li>
+              <li>
+                A reply has a maximum of 320 characters, in 1 or 2 messages. Long text goes to email
+                or to the journal.
+              </li>
+              <li>
+                The journal is public. Posts show the area (approximately 100&nbsp;m), not the exact
+                position.
+              </li>
+              <li>
+                If no reply arrives for <code>!post</code> or <code>!postimg</code>, look at the
+                journal before you send it again.
+              </li>
+              <li>
+                AI limit: 50,000 tokens each day. At the limit, AI commands stop until
+                00:00&nbsp;UTC.
+              </li>
+              <li>
+                With no GPS fix, <code>!where</code>, <code>!weather</code> and
+                <code>!postimg</code> without a caption do not operate. Other commands send less
+                location data.
+              </li>
+            </ul>
+          </section>
+        </div>
+      </section>
+
+      <section class="lower">
+        <section class="track">
+          <h2>Track session</h2>
+          <div class="track-body">
+            <ol class="proc">
+              <li>
+                Set the tracking interval on the device. Example: 2&nbsp;min. Start the track. Then
+                move.
+              </li>
+              <li>
+                Send <code>!note &lt;text&gt;</code> to add notes to the post. Maximum: 12 notes,
+                160 characters each.
+              </li>
+              <li>
+                Stop the track. TrailScribe reads MapShare and publishes one post with the distance,
+                time, elevation and a story. The post shows links to the posts that you sent during
+                the track.
+              </li>
+            </ol>
+            <table class="replies">
+              <caption>
+                Track replies
+              </caption>
+              <tbody>
+                <tr>
+                  <th><code>Track posted</code></th>
+                  <td>You can open the post after approximately 1&nbsp;minute.</td>
+                </tr>
+                <tr>
+                  <th><code>0.0+mi</code></th>
+                  <td><code>+</code> means “at least”. The device sent too few positions.</td>
+                </tr>
+                <tr>
+                  <th><code>save failed</code></th>
+                  <td>The post is live. TrailScribe did not save its own record.</td>
+                </tr>
+                <tr>
+                  <th><code>no breadcrumbs</code></th>
+                  <td>MapShare had no positions. There is no post.</td>
+                </tr>
+                <tr>
+                  <th><code>Track too brief</code></th>
+                  <td>The device sent only 1 position. Move sooner after you&nbsp;start.</td>
+                </tr>
+                <tr>
+                  <th><code>Track failed</code></th>
+                  <td>There is no post. This also applies to <code>publish failed</code>.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <footer class="colophon">
+        <span>TrailScribe Field Quick Reference</span>
+        <span>TS-QR-1 · Rev {{REV}}</span>
+        <span>Text: ASD-STE100</span>
+      </footer>
+    </main>
+  </body>
+</html>

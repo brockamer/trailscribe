@@ -4,9 +4,9 @@ import { putJSON } from "../adapters/storage/kv.js";
 /** Notes and post links live as long as an open track session can (24h). */
 export const TRACK_NOTES_TTL_SECONDS = 86_400;
 /** Most `!note` entries kept per session. */
-export const TRACK_NOTES_MAX = 12;
+export const TRACK_NOTES_MAX = 24;
 /** Most `!post` links kept per session. */
-export const TRACK_POSTS_MAX = 12;
+export const TRACK_POSTS_MAX = 24;
 /** Longest note or title text kept, in code points. */
 export const TRACK_NOTE_TEXT_MAX = 160;
 
@@ -103,7 +103,7 @@ async function readPruned(env: Env, imei: string, floor: number): Promise<TrackN
  * Entries older than `floor` (default `startedAt`; lower while an earlier
  * outing's Stop may still arrive, #342) are pruned first. A note
  * composed before the session started is refused. A repeated `id` is a
- * duplicate (Garmin re-delivery); a 13th note is `full`.
+ * duplicate (Garmin re-delivery); a 25th note is `full`.
  *
  * Read-modify-write per call. KV is eventually consistent; same single-operator
  * caveat as `fieldlog.ts`: at one device and under one message a second it does
@@ -159,7 +159,7 @@ export async function appendTrackPost(
 
 /**
  * Pure. The entries sent within `[startedAt, closedAt]` (inclusive), sorted by
- * `sentAt`, each list capped at 12. Note minutes are counted from the start,
+ * `sentAt`, each list capped at 24. Note minutes are counted from the start,
  * rounded to the nearest minute.
  */
 export function selectSessionEntries(
@@ -235,4 +235,20 @@ export async function clearTrackNotesBetween(
   await putJSON(env.TS_TRACKS, trackNotesKey(imei), next, {
     expirationTtl: TRACK_NOTES_TTL_SECONDS,
   });
+}
+
+/**
+ * Re-put the notes record with a fresh 24h TTL so a resumed outing keeps its
+ * notes (#350). A no-op when the key is absent.
+ *
+ * Read-modify-write: a `!note` appended between the get and the put is lost.
+ * KV reads can be about 60 s stale, so the window is up to about a minute: a
+ * `!note` sent just before a car restart can be overwritten by the resume's
+ * re-put. Same race class as #347 (KV has no compare-and-set); this narrows it
+ * and does not close it. #153 is the durable fix.
+ */
+export async function refreshTrackNotesTtl(env: Env, imei: string): Promise<void> {
+  const raw = await env.TS_TRACKS.get(trackNotesKey(imei));
+  if (raw === null) return;
+  await env.TS_TRACKS.put(trackNotesKey(imei), raw, { expirationTtl: TRACK_NOTES_TTL_SECONDS });
 }

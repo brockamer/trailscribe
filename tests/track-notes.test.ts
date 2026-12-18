@@ -57,26 +57,26 @@ describe("track notes store (#300)", () => {
   });
 
   test("entries kept by a lower floor do not fill the new session or its count (#342)", async () => {
-    await fill(12);
-    // A new session opens 13 min after S; the floor keeps the earlier outing's 12.
-    const S2 = S + 13 * 60_000;
+    await fill(24);
+    // A new session opens 25 min after S; the floor keeps the earlier outing's 24.
+    const S2 = S + 25 * 60_000;
     expect(
       await appendTrackNote(env, IMEI, S2, { id: "m1", sentAt: S2 + 60_000, text: "new" }, S),
     ).toEqual({ status: "stored", count: 1 });
-    expect((await readTrackNotes(env, IMEI)).notes).toHaveLength(13);
+    expect((await readTrackNotes(env, IMEI)).notes).toHaveLength(25);
   });
 
-  test("13th note is full and not stored", async () => {
-    await fill(12);
-    expect(await appendTrackNote(env, IMEI, S, n("k13", 13, "x"))).toEqual({ status: "full" });
-    expect((await readTrackNotes(env, IMEI)).notes).toHaveLength(12);
+  test("25th note is full and not stored", async () => {
+    await fill(24);
+    expect(await appendTrackNote(env, IMEI, S, n("k25", 25, "x"))).toEqual({ status: "full" });
+    expect((await readTrackNotes(env, IMEI)).notes).toHaveLength(24);
   });
 
-  test("re-delivery of the 12th note is a duplicate, not full", async () => {
-    await fill(12);
-    expect(await appendTrackNote(env, IMEI, S, n("k12", 12, "x"))).toEqual({
+  test("re-delivery of the 24th note is a duplicate, not full", async () => {
+    await fill(24);
+    expect(await appendTrackNote(env, IMEI, S, n("k24", 24, "x"))).toEqual({
       status: "duplicate",
-      count: 12,
+      count: 24,
     });
   });
 
@@ -117,7 +117,7 @@ describe("track notes store (#300)", () => {
     expect(put.mock.calls[0][2]).toEqual({ expirationTtl: 86400 });
   });
 
-  test("appendTrackPost: dedupe, silent cap at 12, before_session", async () => {
+  test("appendTrackPost: dedupe, silent cap at 24, before_session", async () => {
     const p = (id: string, min: number) => ({
       id,
       sentAt: S + min * 60_000,
@@ -126,12 +126,12 @@ describe("track notes store (#300)", () => {
     });
     expect(await appendTrackPost(env, IMEI, S, p("p1", 1))).toBe("stored");
     expect(await appendTrackPost(env, IMEI, S, p("p1", 1))).toBe("duplicate");
-    for (let i = 2; i <= 12; i++) await appendTrackPost(env, IMEI, S, p(`p${i}`, i));
-    expect(await appendTrackPost(env, IMEI, S, p("p13", 13))).toBe("full");
+    for (let i = 2; i <= 24; i++) await appendTrackPost(env, IMEI, S, p(`p${i}`, i));
+    expect(await appendTrackPost(env, IMEI, S, p("p25", 25))).toBe("full");
     expect(await appendTrackPost(env, IMEI, S, { ...p("p0", 0), sentAt: S - 1 })).toBe(
       "before_session",
     );
-    expect((await readTrackNotes(env, IMEI)).posts).toHaveLength(12);
+    expect((await readTrackNotes(env, IMEI)).posts).toHaveLength(24);
   });
 
   test("appendTrackPost writes with a 24h TTL", async () => {
@@ -178,6 +178,25 @@ describe("track notes store (#300)", () => {
       { minutesIn: 60, text: "at close" },
     ]);
     expect(out.posts).toEqual([{ title: "Sabrina Sunset", url: "https://x.test/a" }]);
+  });
+
+  test("selectSessionEntries caps each list at 24", () => {
+    const many = {
+      notes: Array.from({ length: 30 }, (_, i) => ({
+        id: `n${i}`,
+        sentAt: S + i * 1000,
+        text: "x",
+      })),
+      posts: Array.from({ length: 30 }, (_, i) => ({
+        id: `p${i}`,
+        sentAt: S + i * 1000,
+        title: "t",
+        url: "https://x.test/a",
+      })),
+    };
+    const out = selectSessionEntries(many, S, S + 3_600_000);
+    expect(out.notes).toHaveLength(24);
+    expect(out.posts).toHaveLength(24);
   });
 
   test("selectSessionEntries drops entries whose text, title or url is not a string", () => {

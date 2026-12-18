@@ -1,6 +1,6 @@
 /**
  * #300 — `!note` end to end through the webhook: stores to the track store,
- * refuses with no open session, caps at 12, stays separate from `!drop`.
+ * refuses with no open session, caps at 24, stays separate from `!drop`.
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { makeApp } from "../src/app.js";
@@ -86,13 +86,13 @@ describe("#300 !note", () => {
     expect(await env.TS_TRACKS.get(`track_notes:${IMEI}`)).toBeNull();
   });
 
-  test("13th note -> limit reply", async () => {
+  test("25th note -> limit reply", async () => {
     await seedSession();
-    for (let i = 1; i <= 13; i++) await postIpc(envelope(`!note n${i}`, { ts: T0 + i }));
-    expect(sendReplyMock.mock.calls[12][1]).toEqual([
-      "Track note limit reached (12); note not saved.",
+    for (let i = 1; i <= 25; i++) await postIpc(envelope(`!note n${i}`, { ts: T0 + i }));
+    expect(sendReplyMock.mock.calls[24][1]).toEqual([
+      "Track note limit reached (24); note not saved.",
     ]);
-    expect((await readTrackNotes(env, IMEI)).notes).toHaveLength(12);
+    expect((await readTrackNotes(env, IMEI)).notes).toHaveLength(24);
   });
 
   test("bare !note -> usage hint, nothing stored, no ledger entry", async () => {

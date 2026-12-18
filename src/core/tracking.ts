@@ -12,7 +12,7 @@ import type { GarminEvent, ProviderWatch } from "./types.js";
 import type { SamplingAssessment, TrackMetrics } from "./track-metrics.js";
 import { withCheckpoint, sha256Hex, IDEMPOTENCY_TTL_SECONDS } from "./idempotency.js";
 import { fetchMapShareKml, parsePings } from "../adapters/location/mapshare.js";
-import { computeMetrics, samplingAssessment } from "./track-metrics.js";
+import { computeMetrics, samplingAssessment, STATIONARY_KM } from "./track-metrics.js";
 import { generateTrackNarrative } from "./narrative.js";
 import { publishTrackPost } from "../adapters/publish/github-pages.js";
 import { sendReply } from "../adapters/outbound/garmin-ipc-inbound.js";
@@ -25,6 +25,7 @@ import { kmToMi, mToFt } from "./units.js";
 import {
   appendTrackPost,
   clearTrackNotesBetween,
+  refreshTrackNotesTtl,
   readTrackNotes,
   selectSessionEntries,
   type TrackOuting,
@@ -176,6 +177,17 @@ export async function recordSessionStart(
   await putJSON(env.TS_TRACKS, trackStartKey(imei), record, {
     expirationTtl: TRACK_START_TTL_SECONDS,
   });
+  // Keep the outing's notes alive as long as the outing (never blocks the Start).
+  try {
+    await refreshTrackNotesTtl(env, imei);
+  } catch (err) {
+    log({
+      event: "track_notes_ttl_refresh_failed",
+      level: "warn",
+      imei,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
   return {
     status: "resumed",
     startedAt: rebased.startedAt,
@@ -641,6 +653,14 @@ export function formatInterval(sec: number): string {
   return `${Math.max(0, Math.floor(sec))}s`;
 }
 
+/** The "too brief" refusal text, with the interval hint (≤160 chars). */
+function tooBriefReply(n: number, intervalRecord: TrackIntervalRecord | null): string {
+  return withIntervalHint(
+    `Track too brief — ${n} breadcrumb${n === 1 ? "" : "s"}. Try longer or move sooner after Start.`,
+    intervalRecord,
+  );
+}
+
 export interface TrackSessionRecord {
   sessionId: string;
   imei: string;
@@ -652,15 +672,36 @@ export interface TrackSessionRecord {
   elevationGainM: number;
   durationSeconds: number;
   journalUrl: string | null;
-  rawKml: string;
+  /** Omitted when it would push the record past {@link TRACK_RECORD_MAX_BYTES}. */
+  rawKml?: string;
 }
+
+/** Largest serialised track record stored (KV allows 25 MiB per value). */
+export const TRACK_RECORD_MAX_BYTES = 20 * 1024 * 1024;
 
 /** Persist a closed track session to TS_TRACKS KV. */
 export async function storeTrackRecord(env: Env, record: TrackSessionRecord): Promise<void> {
   const key = `track:${record.imei}:${record.sessionId}`;
-  await putJSON(env.TS_TRACKS, key, record, {
-    expirationTtl: TRACK_RECORD_TTL_SECONDS,
-  });
+  let serialized = JSON.stringify(record);
+  // A UTF-8 character is at most 3 bytes per UTF-16 unit, so skip the encoder
+  // when even that bound fits.
+  if (serialized.length * 3 > TRACK_RECORD_MAX_BYTES) {
+    const bytes = new TextEncoder().encode(serialized).length;
+    if (bytes > TRACK_RECORD_MAX_BYTES && record.rawKml !== undefined) {
+      log({
+        event: "track_raw_kml_omitted",
+        level: "warn",
+        imei: record.imei,
+        sessionId: record.sessionId,
+        rawKmlBytes: new TextEncoder().encode(record.rawKml).length,
+      });
+      serialized = JSON.stringify({ ...record, rawKml: undefined });
+    }
+  }
+  // Covers the store only (#350, foreman Q2 A): the `track_kml` checkpoint still
+  // holds the raw KML in the idem record, so above about 25 MiB the post fails
+  // at that checkpoint, before this guard runs.
+  await env.TS_TRACKS.put(key, serialized, { expirationTtl: TRACK_RECORD_TTL_SECONDS });
 }
 
 /**
@@ -982,21 +1023,29 @@ export async function handleStopTrack(
         idemKey,
         pingCount: 1,
       });
-      await sendReply(
-        event.imei,
-        [
-          withIntervalHint(
-            "Track too brief — 1 breadcrumb. Try longer or move sooner after Start.",
-            intervalRecord,
-          ),
-        ],
-        env,
-        { key: idemKey },
-      );
+      await sendReply(event.imei, [tooBriefReply(1, intervalRecord)], env, { key: idemKey });
       return { skipped: "too_brief" };
     }
 
     const metrics = computeMetrics(pings);
+    // Tiny trip (#350): a Start and Stop under 2 minutes at one spot, such as a
+    // car restart, is not an outing. Refused like the one-point case; the record
+    // stays stamped so a second Stop can still use the notes (D15).
+    if (metrics.durationSeconds < 120 && metrics.distanceKm < STATIONARY_KM) {
+      log({
+        event: "track_too_brief",
+        level: "warn",
+        imei: event.imei,
+        idemKey,
+        pingCount: metrics.pingCount,
+        elapsedSeconds: metrics.durationSeconds,
+        distanceKm: metrics.distanceKm,
+      });
+      await sendReply(event.imei, [tooBriefReply(metrics.pingCount, intervalRecord)], env, {
+        key: idemKey,
+      });
+      return { skipped: "too_brief" };
+    }
     const sampling = samplingAssessment(pings, metrics);
     if (sampling.undersampled) {
       log({

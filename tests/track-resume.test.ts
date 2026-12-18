@@ -11,8 +11,14 @@ import {
   readSessionStart,
   recordSessionStart,
   STOP_TRACK_LEASE_TTL_SECONDS,
+  TRACK_RECORD_MAX_BYTES,
+  storeTrackRecord,
 } from "../src/core/tracking.js";
-import { readTrackNotes } from "../src/core/track-notes.js";
+import {
+  readTrackNotes,
+  TRACK_NOTES_TTL_SECONDS,
+  refreshTrackNotesTtl,
+} from "../src/core/track-notes.js";
 import { sendReply } from "../src/adapters/outbound/garmin-ipc-inbound.js";
 import * as mapshareMod from "../src/adapters/location/mapshare.js";
 import * as narrativeMod from "../src/core/narrative.js";
@@ -751,5 +757,217 @@ describe("review fixes (#350)", () => {
     expect(publishSpy).not.toHaveBeenCalled();
     expect(sendReply).not.toHaveBeenCalled();
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
+  });
+});
+
+/** A MapShare share-page KML with one Placemark per `[seconds, lat, lon]`. */
+function kmlOf(points: [number, number, number][]): string {
+  const base = Date.parse("2026-05-02T16:00:00Z");
+  const marks = points
+    .map(
+      ([sec, lat, lon]) => `<Placemark>
+  <TimeStamp><when>${new Date(base + sec * 1000).toISOString().replace(".000", "")}</when></TimeStamp>
+  <ExtendedData>
+    <Data name="Latitude"><value>${lat}</value></Data>
+    <Data name="Longitude"><value>${lon}</value></Data>
+    <Data name="Elevation"><value>40.92 m</value></Data>
+    <Data name="Velocity"><value>1.5 km/h</value></Data>
+    <Data name="Course"><value>247.5</value></Data>
+    <Data name="Valid GPS Fix"><value>True</value></Data>
+  </ExtendedData>
+</Placemark>`,
+    )
+    .join("\n");
+  return `<?xml version="1.0"?>\n<kml><Document>${marks}</Document></kml>`;
+}
+const LAT = 34.02767;
+const LON = -118.75931;
+/** About 55 m north per 0.0005 degrees. */
+const near = (sec: number): [number, number, number] => [sec, LAT + (sec > 0 ? 0.0005 : 0), LON];
+
+describe("tiny trips (#350)", () => {
+  async function stopWith(kml: string, ts = T): Promise<void> {
+    fetchSpy.mockResolvedValue(kml);
+    await deliver([stop(ts)]);
+  }
+
+  test("90 s and 50 m is refused as too brief", async () => {
+    await deliver([start(T0)]);
+    await stopWith(kmlOf([near(0), near(90)]));
+    expect(publishSpy).not.toHaveBeenCalled();
+    expect(narrativeSpy).not.toHaveBeenCalled();
+    expect(sentReplies()[0]).toContain("Track too brief — 2 breadcrumbs.");
+    expect(sentReplies()[0].length).toBeLessThanOrEqual(160);
+    expect(logged("track_too_brief")[0]).toMatchObject({
+      pingCount: 2,
+      elapsedSeconds: 90,
+    });
+    expect(logged("track_too_brief")[0].distanceKm).toBeLessThan(0.2);
+  });
+
+  test("a refusal makes no geocode or weather call", async () => {
+    await deliver([start(T0)]);
+    await stopWith(kmlOf([near(0), near(90)]));
+    expect(geocodeMod.reverseGeocode).not.toHaveBeenCalled();
+    expect(weatherMod.currentWeather).not.toHaveBeenCalled();
+  });
+
+  test("90 s and 0.5 km posts", async () => {
+    await deliver([start(T0)]);
+    await stopWith(
+      kmlOf([
+        [0, LAT, LON],
+        [90, LAT + 0.0045, LON],
+      ]),
+    );
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    expect(logged("track_too_brief")).toHaveLength(0);
+  });
+
+  test("10 min and 50 m posts", async () => {
+    await deliver([start(T0)]);
+    await stopWith(kmlOf([near(0), near(600)]));
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("exactly 120 s and 50 m posts", async () => {
+    await deliver([start(T0)]);
+    await stopWith(kmlOf([near(0), near(120)]));
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test("the one-point rule runs first", async () => {
+    await deliver([start(T0)]);
+    await stopWith(kmlOf([[0, LAT, LON]]));
+    expect(sentReplies()[0]).toContain("1 breadcrumb.");
+    expect(logged("track_too_brief")[0].pingCount).toBe(1);
+  });
+
+  test("notes survive a tiny-trip refusal and a second Stop uses them", async () => {
+    await deliver([start(T0)]);
+    await deliver([note(T0 + 30_000, "coffee")]);
+    await stopWith(kmlOf([near(0), near(90)]), T0 + 90_000);
+    expect(publishSpy).not.toHaveBeenCalled();
+    expect((await readTrackNotes(env, IMEI)).notes).toHaveLength(1);
+    await stopWith(kmlOf([near(0), near(600)]), T0 + 600_000);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    expect(narrativeSpy.mock.calls[0][0].notes?.map((n) => n.text)).toEqual(["coffee"]);
+  });
+
+  test("a late Stop refused as too brief still splits the next outing", async () => {
+    await deliver([start(T0)]);
+    await deliver([start(T + 15_000)]);
+    await stopWith(kmlOf([near(0), near(90)]), T);
+    expect(publishSpy).not.toHaveBeenCalled();
+    expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
+    await stopWith(kmlOf([near(0), near(600)]), T + 600_000);
+    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T + 15_000, T + 600_000);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("notes live across an overnight outing (#350)", () => {
+  test("note on day 1, resume after 20 h, Stop at 26 h: the note reaches the post", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(T0);
+    await deliver([start(T0)]);
+    await deliver([note(T0 + 60_000, "camp one")]);
+    vi.setSystemTime(T0 + 20 * 3_600_000);
+    await deliver([start(T0 + 20 * 3_600_000)]);
+    vi.setSystemTime(T0 + 26 * 3_600_000);
+    await deliver([stop(T0 + 26 * 3_600_000)]);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    expect(narrativeSpy.mock.calls[0][0].notes?.map((n) => n.text)).toEqual(["camp one"]);
+  });
+
+  test("a resume refreshes the notes TTL only when the key exists", async () => {
+    await recordSessionStart(env, IMEI, T0);
+    const put = vi.spyOn(env.TS_TRACKS, "put");
+    await recordSessionStart(env, IMEI, T0 + 60_000);
+    expect(put.mock.calls.filter((c) => c[0] === `track_notes:${IMEI}`)).toHaveLength(0);
+    expect(await env.TS_TRACKS.get(`track_notes:${IMEI}`)).toBeNull();
+
+    await env.TS_TRACKS.put(`track_notes:${IMEI}`, '{"notes":[],"posts":[]}');
+    put.mockClear();
+    await recordSessionStart(env, IMEI, T0 + 120_000);
+    const call = put.mock.calls.find((c) => c[0] === `track_notes:${IMEI}`);
+    expect(call?.[1]).toBe('{"notes":[],"posts":[]}');
+    expect(call?.[2]).toEqual({ expirationTtl: TRACK_NOTES_TTL_SECONDS });
+  });
+
+  test("refreshTrackNotesTtl does nothing when the key is absent", async () => {
+    const put = vi.spyOn(env.TS_TRACKS, "put");
+    await refreshTrackNotesTtl(env, IMEI);
+    expect(put).not.toHaveBeenCalled();
+  });
+
+  test("a TTL refresh failure is logged and the Start still resumes", async () => {
+    await deliver([start(T0)]);
+    await env.TS_TRACKS.put(`track_notes:${IMEI}`, '{"notes":[],"posts":[]}');
+    const realPut = env.TS_TRACKS.put;
+    vi.spyOn(env.TS_TRACKS, "put").mockImplementation(async function (
+      this: unknown,
+      ...args: Parameters<KVNamespace["put"]>
+    ) {
+      if (args[0] === `track_notes:${IMEI}`) throw new Error("kv down");
+      await realPut.apply(env.TS_TRACKS, args);
+    } as never);
+    const res = await recordSessionStart(env, IMEI, T0 + 60_000);
+    expect(res.status).toBe("resumed");
+    expect(logged("track_notes_ttl_refresh_failed")).toHaveLength(1);
+    expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T0, legStarts: [T0 + 60_000] });
+  });
+});
+
+describe("KML size guard (#350)", () => {
+  const rec = (rawKml: string) => ({
+    sessionId: "s1",
+    imei: IMEI,
+    startedAt: T0,
+    closedAt: T,
+    closeReason: "stop" as const,
+    pingCount: 2,
+    distanceKm: 1,
+    elevationGainM: 0,
+    durationSeconds: 60,
+    journalUrl: null,
+    rawKml,
+  });
+
+  test("stores rawKml under the limit", async () => {
+    await storeTrackRecord(env, rec("<kml/>"));
+    const stored = JSON.parse((await env.TS_TRACKS.get(`track:${IMEI}:s1`)) as string);
+    expect(stored.rawKml).toBe("<kml/>");
+  });
+
+  test("omits rawKml above the limit and logs it", async () => {
+    const big = "x".repeat(TRACK_RECORD_MAX_BYTES + 1);
+    await storeTrackRecord(env, rec(big));
+    const stored = JSON.parse((await env.TS_TRACKS.get(`track:${IMEI}:s1`)) as string);
+    expect(stored.rawKml).toBeUndefined();
+    expect(stored.pingCount).toBe(2);
+    expect(logged("track_raw_kml_omitted")[0]).toMatchObject({
+      imei: IMEI,
+      sessionId: "s1",
+      rawKmlBytes: TRACK_RECORD_MAX_BYTES + 1,
+    });
+  });
+
+  test("measures UTF-8 bytes, not characters", async () => {
+    const wide = "é".repeat(TRACK_RECORD_MAX_BYTES / 2 + 1);
+    await storeTrackRecord(env, rec(wide));
+    const stored = JSON.parse((await env.TS_TRACKS.get(`track:${IMEI}:s1`)) as string);
+    expect(stored.rawKml).toBeUndefined();
+  });
+
+  test("the Stop still replies Track posted with an oversized KML", async () => {
+    await deliver([start(T0)]);
+    fetchSpy.mockResolvedValue(
+      FIXTURE_KML.replace("</Document>", `<!--${"x".repeat(TRACK_RECORD_MAX_BYTES)}--></Document>`),
+    );
+    await deliver([stop(T)]);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    expect(sentReplies()[0]).toContain("Track posted");
+    expect(logged("track_raw_kml_omitted")).toHaveLength(1);
   });
 });

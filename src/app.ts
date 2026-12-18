@@ -24,6 +24,7 @@ import {
   markFailed,
 } from "./core/idempotency.js";
 import { log } from "./adapters/logging/worker-logs.js";
+import { deliver } from "./adapters/outbound/deliver.js";
 import { makeProviderWatch } from "./core/credit-alerts.js";
 import { jobBlocksRedelivery } from "./core/jobs.js";
 import { parseCommand, usageHint } from "./core/grammar.js";
@@ -356,14 +357,7 @@ async function handleEvent(
   if (event.messageCode === 3 && /^!call(?:\s|$)/i.test((event.freeText ?? "").trim())) {
     const command = parseCommand(event.freeText ?? "");
     if (env.CALL_ENABLED !== "true" || command?.type !== "call") {
-      // Tombstone first, so a failed send still blocks a later admission (#340).
-      // withCheckpoint ignores the record status, so the send still runs after this.
-      try {
-        await markCompleted(env, key);
-      } catch {
-        log({ event: "call_tombstone_failed", level: "error", key });
-      }
-      await sendPagesWithCheckpoint(
+      await sendCallRefusal(
         env,
         key,
         event.imei,
@@ -410,14 +404,7 @@ async function handleEvent(
         key,
         reason: definite ? "rejected" : "unconfirmed",
       });
-      // Tombstone first, as the disabled path does, so a failed send still blocks
-      // re-admission on a redelivery (#340, C-4).
-      try {
-        await markCompleted(env, key);
-      } catch {
-        log({ event: "call_tombstone_failed", level: "error", key });
-      }
-      await sendPagesWithCheckpoint(
+      await sendCallRefusal(
         env,
         key,
         event.imei,
@@ -774,4 +761,51 @@ function isGarminEnvelope(body: unknown): body is GarminEnvelope {
     typeof (body as { Version?: unknown }).Version === "string" &&
     Array.isArray((body as { Events?: unknown }).Events)
   );
+}
+
+/** Replay-guard lifetime for a refused or failed `!call`: 7 days (PRD D13), past Garmin's retry window. */
+const CALL_TOMBSTONE_TTL_SECONDS = 7 * 86400;
+
+/**
+ * Reply to a refused or failed `!call` (#340). One KV write per key claims the
+ * reply and tombstones the event for 7 days, before the send: a failed send
+ * still blocks a later admission, and KV's one-write-per-second-per-key limit
+ * is not hit. The send is at-most-once (`retryPolicy: "none"`), like the
+ * coordinator's result reply, so an ambiguous failure is never repeated. A
+ * redelivery that finds the record sends nothing. Never throws.
+ */
+async function sendCallRefusal(
+  env: Env,
+  key: string,
+  imei: string,
+  pages: string[],
+): Promise<void> {
+  try {
+    if (await readRecord(env, key)) return;
+  } catch {
+    // Fail open for a refusal text: the worst case is one repeated refusal.
+  }
+  try {
+    const now = Date.now();
+    await writeRecord(
+      env,
+      key,
+      {
+        status: "completed",
+        receivedAt: now,
+        completedAt: now,
+        completedOps: ["reply"],
+        opResults: { reply: { claimedAt: now } },
+      },
+      CALL_TOMBSTONE_TTL_SECONDS,
+    );
+  } catch {
+    log({ event: "call_tombstone_failed", level: "error", key });
+  }
+  try {
+    await deliver(imei, { pages }, env, { key, retryPolicy: "none" });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    log({ event: "reply_send_failed", level: "error", key, imei, error: msg });
+  }
 }

@@ -356,3 +356,45 @@ it("a failed admission reply send is logged, answers 200 and a redelivery is not
   await postCall(env as Env);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+const SEVEN_DAYS = 7 * 86400;
+function idemPuts(env: ReturnType<typeof makeTestEnv>) {
+  const put = vi.spyOn(env.TS_IDEMPOTENCY, "put");
+  return () => put.mock.calls.filter((c) => String(c[0]).startsWith("idem:"));
+}
+
+it("a disabled-calls refusal sends without transport retries, with one 7-day tombstone write", async () => {
+  const env = makeTestEnv({ CALL_ENABLED: "false" });
+  const puts = idemPuts(env);
+  const send = vi.mocked(sendReply);
+  send.mockClear();
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const res = await postCall(env as Env);
+  expect(res.status).toBe(200);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0]![3]).toMatchObject({ retryPolicy: "none" });
+  expect(puts()).toHaveLength(1);
+  expect(puts()[0]![2]).toMatchObject({ expirationTtl: SEVEN_DAYS });
+});
+
+it("an admission-failure reply sends without transport retries, with one 7-day tombstone write", async () => {
+  const fetch = vi.fn().mockRejectedValue(new Error("down"));
+  const env = makeTestEnv({
+    ...callBindings(),
+    TS_CALL_AUDIO: {} as R2Bucket,
+    TS_CALLS: {
+      idFromName: () => ({}),
+      get: () => ({ fetch }),
+    } as unknown as DurableObjectNamespace,
+  });
+  const puts = idemPuts(env);
+  const send = vi.mocked(sendReply);
+  send.mockClear();
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await postCall(env as Env);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0]![3]).toMatchObject({ retryPolicy: "none" });
+  expect(puts()).toHaveLength(1);
+  expect(puts()[0]![2]).toMatchObject({ expirationTtl: SEVEN_DAYS });
+});

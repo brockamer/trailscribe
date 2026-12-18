@@ -41,7 +41,7 @@ it("rejects stale credit pricing", () => {
 const REFUSAL = "Call refused: only US landline, mobile and toll-free numbers.";
 it.each([
   202, 907, 808, 530, 531, 800, 833, 844, 855, 866, 877, 888, 212, 970, 559, 548, 551, 830, 843,
-  810,
+  810, 959,
 ])("allows %i", (npa) => expect(destinationRefusal(`+1${npa}5550123`)).toBeUndefined());
 it.each([
   // NANPA 5XX non-geographic list (read 2026-12-17) plus 500
@@ -49,7 +49,7 @@ it.each([
   547, 549, 550, 552, 553, 554, 556, 558, 566, 569, 577, 578, 588, 589,
   // services, N11, N00, N9X, reserved, 8XX not on the toll-free list
   700, 710, 900, 211, 311, 411, 511, 611, 711, 811, 911, 456, 600, 290, 390, 990, 370, 371, 379,
-  960, 965, 969, 880, 881, 887, 889, 950, 958, 959, 822, 899, 976,
+  960, 965, 969, 880, 881, 887, 889, 950, 958, 822, 899, 976,
 ])("refuses %i", (npa) => expect(destinationRefusal(`+1${npa}5550123`)).toBe(REFUSAL));
 it("refuses exchange 976", () => expect(destinationRefusal("+12029765550")).toBe(REFUSAL));
 it.each(["+1202555012", "2025550123"])("fails closed on malformed input %s", (n) =>

@@ -69,7 +69,7 @@ export function destinationRefusal(e164: string): string | undefined {
     // callable. Other 8XX codes (808, 830, 843...) are geographic and stay allowed.
     npa === "822" ||
     (npa.startsWith("88") && npa !== "888") ||
-    ["456", "700", "710", "950", "958", "959", "976"].includes(npa);
+    ["456", "700", "710", "950", "958", "976"].includes(npa);
   return denied ? DESTINATION_REFUSAL : undefined;
 }
 

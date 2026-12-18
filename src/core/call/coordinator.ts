@@ -176,7 +176,7 @@ export class CallCoordinator {
     reason?: string,
     terminalStatus?: string,
     failedStep?: CallRecord["failedStep"],
-    options: { createRejected?: boolean } = {},
+    options: { createRejected?: boolean; stepNotStarted?: boolean } = {},
   ): Promise<void> {
     await this.state.storage.transaction(async (tx) => {
       const r = await tx.get<CallRecord>("call:" + key);
@@ -206,6 +206,7 @@ export class CallCoordinator {
           : outcome;
       r.reason = downgrade ? undefined : reason;
       if (failedStep) r.failedStep = failedStep;
+      if (options.stepNotStarted) r.stepNotStarted = true;
       r.terminalAt = Date.now();
       r.token = undefined;
       r.tokenHash = undefined;
@@ -252,12 +253,25 @@ export class CallCoordinator {
     if ((await this.state.storage.list({ prefix: "call:", limit: 1 })).size)
       await this.schedule(Date.now() + 60000);
   }
-  private async claim(r: CallRecord, timeout: number): Promise<CallRecord | undefined> {
+  private async claim(
+    r: CallRecord,
+    timeout: number,
+    onStale?: () => void,
+  ): Promise<CallRecord | undefined> {
     let claimed = false;
     const result = await this.change(r.key, (current) => {
       claimed = false;
       if (current.stage === "terminal" || current.claimed || current.generation !== r.generation)
         return;
+      // A paid step is never claimed for a message that can no longer play.
+      if (
+        onStale &&
+        (current.step === "script" || current.step === "audio") &&
+        Date.now() > current.receivedAt + MEDIA_TTL_MS - DIAL_MEDIA_MARGIN_MS
+      ) {
+        onStale();
+        return;
+      }
       current.claimed = true;
       current.generation++;
       current.deadline = Date.now() + timeout;
@@ -298,7 +312,21 @@ export class CallCoordinator {
     }
     const c = this.config();
     const timeout = original.step === "script" ? 90000 : original.step === "audio" ? 180000 : 30000;
-    const r = await this.claim(original, timeout);
+    let tooOld = false;
+    const r = await this.claim(original, timeout, () => (tooOld = true));
+    if (tooOld) {
+      // A script or audio step is claimed once and a claimed step never returns to unclaimed,
+      // so an unclaimed record here has sent no paid request for this step.
+      await this.finish(
+        original.key,
+        "not_placed",
+        "No call placed: the message got too old to play. Resend if still needed.",
+        undefined,
+        original.step as "script" | "audio",
+        { stepNotStarted: true },
+      );
+      return;
+    }
     if (!r) return;
     const signal = AbortSignal.timeout(timeout);
     if (r.step === "preflight") {

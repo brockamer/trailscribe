@@ -73,6 +73,8 @@ export interface CallRecord extends CallRequest {
   outcome?: CallOutcome;
   failedStep?: "preflight" | "script" | "audio" | "dial";
   mediaServed?: boolean;
+  /** The failed step was refused before any paid request was sent. */
+  stepNotStarted?: boolean;
   reason?: string;
   quote?: DestinationQuote;
   script?: string;

@@ -84,3 +84,16 @@ it("not_placed at script keeps the reservation only without a script cost", () =
   expect(paid.pending).toBe(0);
   expect(paid.estimateUsd).toBeCloseTo(0.03, 6);
 });
+it("a stale refusal before any paid request holds nothing and counts no tokens", () => {
+  const base = {
+    stage: "terminal" as const,
+    outcome: "not_placed" as const,
+    failedStep: "script" as const,
+  };
+  const clean = usageTotals(record({ ...base, stepNotStarted: true }));
+  expect(clean).toMatchObject({ pending: 0, estimateUsd: 0, tokens: 0 });
+  expect(usageTotals(record(base))).toMatchObject({ pending: 1, estimateUsd: 0.9, tokens: 6000 });
+  expect(usageTotals(record({ ...base, failedStep: "audio", stepNotStarted: true }))).toMatchObject(
+    { pending: 0, estimateUsd: 0 },
+  );
+});

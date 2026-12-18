@@ -6,6 +6,7 @@ import {
   TwilioRejected,
 } from "../src/adapters/telephony/twilio.js";
 import { parseCallConfig } from "../src/core/call/config.js";
+import { CallRefused } from "../src/core/call/errors.js";
 import { callBindings } from "./helpers/call.js";
 const config = () => parseCallConfig(callBindings())!;
 afterEach(() => vi.unstubAllGlobals());
@@ -133,6 +134,17 @@ it.each(["911", "+19005550123", "+19765550123"])(
     const f = vi.fn();
     vi.stubGlobal("fetch", f);
     await expect(lookupDestination(number, config())).rejects.toThrow();
+    expect(f).not.toHaveBeenCalled();
+  },
+);
+it.each(["+15215550123", "+17005550123", "+18805550123", "+12029761234"])(
+  "refuses non-geographic and non-toll-free classes without fetching",
+  async (number) => {
+    const f = vi.fn();
+    vi.stubGlobal("fetch", f);
+    const e = await lookupDestination(number, config()).catch((x) => x);
+    expect(e).toBeInstanceOf(CallRefused);
+    expect(e.reply).toBe("Call refused: only US landline, mobile and toll-free numbers.");
     expect(f).not.toHaveBeenCalled();
   },
 );

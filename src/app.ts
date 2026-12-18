@@ -1,5 +1,6 @@
 import { registerCallRoutes } from "./call-routes.js";
 import { admitCall } from "./core/call/client.js";
+import { CallAdmissionRejected } from "./core/call/errors.js";
 import { Hono } from "hono";
 import type { Env, EnvProblem } from "./env.js";
 import {
@@ -401,8 +402,32 @@ async function handleEvent(
         env,
       );
       log({ event: "call_admitted", key });
-    } catch {
-      log({ event: "call_admission_failed", level: "error", key });
+    } catch (e) {
+      const definite = e instanceof CallAdmissionRejected;
+      log({
+        event: "call_admission_failed",
+        level: "error",
+        key,
+        reason: definite ? "rejected" : "unconfirmed",
+      });
+      // Tombstone first, as the disabled path does, so a failed send still blocks
+      // re-admission on a redelivery (#340, C-4).
+      try {
+        await markCompleted(env, key);
+      } catch {
+        log({ event: "call_tombstone_failed", level: "error", key });
+      }
+      await sendPagesWithCheckpoint(
+        env,
+        key,
+        event.imei,
+        buildReply({
+          body: definite
+            ? "No call placed: request not accepted."
+            : "Call request not confirmed; it may still run. Check before resending.",
+          env,
+        }),
+      );
     }
     return;
   }

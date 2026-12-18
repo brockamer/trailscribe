@@ -19,6 +19,14 @@ export class CallRefused extends Error {
   }
 }
 
+/** The coordinator answered HTTP 400 to admission: definitely nothing was admitted. */
+export class CallAdmissionRejected extends Error {
+  constructor() {
+    super("Call admission rejected");
+    this.name = "CallAdmissionRejected";
+  }
+}
+
 /**
  * Script preparation failed. `too_long` means the spoken text cannot fit the caps (length cut-off
  * or over 2,400 characters); `invalid` is anything else. `usage` is set whenever chatCompletion

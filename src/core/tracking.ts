@@ -1,4 +1,5 @@
 import type { Env } from "../env.js";
+import { rebaseStartRecord, type TrackStartRecord } from "./track-start-record.js";
 import { getJSON, putJSON } from "../adapters/storage/kv.js";
 import type { GarminEvent, ProviderWatch } from "./types.js";
 import type { SamplingAssessment, TrackMetrics } from "./track-metrics.js";
@@ -31,17 +32,7 @@ const TRACK_EVENTS_TTL_SECONDS = 60 * 60 * 24 * 7;
 /** Bounded so one chatty device cannot grow the value past KV's 25 MB limit. */
 const TRACK_EVENTS_MAX = 25;
 
-/** The `track_start:<imei>` value. `stoppedAt` is the Q6-A stamp set on Stop (#300). */
-export interface TrackStartRecord {
-  startedAt: number;
-  stoppedAt?: number;
-  /**
-   * The open session this Start replaced (#342). Lets a Stop whose device
-   * timestamp is not after this Start close the earlier outing when the two
-   * events arrive out of order. Dropped once that Stop has been served.
-   */
-  previousStartedAt?: number;
-}
+export type { TrackStartRecord } from "./track-start-record.js";
 
 /** What `recordSessionStart` did with a Start (#342). */
 export interface RecordStartResult {
@@ -176,28 +167,30 @@ export async function readOpenSessionStart(env: Env, imei: string): Promise<numb
 }
 
 /**
- * The open session's start plus the prune floor for its notes (#342): the
- * lowest start of an outing whose Stop may still arrive (`previousStartedAt`,
- * or the session the last Stop closed). A `!note` or `!post` in the new session
- * prunes below the floor only, so a late Stop still finds the earlier outing's
- * entries. Null when no session is open.
+ * The open session's start plus the prune floor for its notes (#342). The raw
+ * record is rebased against the last Stop's `closedAt` (#350): starts at or
+ * before it belong to a closed outing, so a stale-written record is corrected
+ * on read. A stamped record, or one the rebase empties, is closed (null). The
+ * floor is the lowest start of an outing whose Stop may still arrive
+ * (`previousStartedAt`, or the session the last Stop closed), so a `!note` or
+ * `!post` in the new session prunes below it only and a late Stop still finds
+ * the earlier outing's entries.
  */
 export async function readOpenSession(
   env: Env,
   imei: string,
 ): Promise<{ startedAt: number; floor: number } | null> {
-  const rec = await readSessionStart(env, imei);
-  if (!rec || rec.stoppedAt !== undefined) return null;
+  const raw = await readSessionStart(env, imei);
+  if (!raw) return null;
   const lastStop = await readLastStop(env, imei);
-  // A Start with the last Stop's own timestamp is the spurious one: closed,
-  // even if the stamp write failed or the Start landed after the stamp read.
-  if (lastStop && lastStop.closedAt === rec.startedAt) return null;
+  const r = rebaseStartRecord(raw, lastStop?.closedAt);
+  if (r.kind === "closed") return null;
   const floor = Math.min(
-    rec.startedAt,
-    rec.previousStartedAt ?? Infinity,
+    r.startedAt,
+    raw.previousStartedAt ?? Infinity, // LEGACY(#350): remove 24 h after deploy
     lastStop?.startedAt ?? Infinity,
   );
-  return { startedAt: rec.startedAt, floor };
+  return { startedAt: r.startedAt, floor };
 }
 
 /**

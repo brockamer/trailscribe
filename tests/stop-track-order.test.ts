@@ -8,6 +8,7 @@ import {
   recordPostForOpenTrack,
   writeLastStop,
   readLastStop,
+  readOpenSession,
   readOpenSessionStart,
   readSessionStart,
   recordSessionStart,
@@ -618,5 +619,16 @@ describe("Stop and Start out of order: final batch (#342)", () => {
     expect(publishSpy.mock.calls[0][0].posts).toEqual([
       { title: "Old post", url: "https://x.test/old" },
     ]);
+  });
+});
+
+describe("readOpenSession rebase (#350)", () => {
+  test("readOpenSession rebases a stale-written record against the tombstone", async () => {
+    await env.TS_TRACKS.put(
+      `track_start:${IMEI}`,
+      JSON.stringify({ startedAt: T0, legStarts: [T + 15_000] }),
+    );
+    await writeLastStop(env, IMEI, T, T0);
+    expect(await readOpenSession(env, IMEI)).toEqual({ startedAt: T + 15_000, floor: T0 });
   });
 });

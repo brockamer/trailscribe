@@ -507,6 +507,43 @@ it("late synthesis cannot revive a timed-out attempt or retain audio", async () 
   expect(await bindings.TS_CALL_AUDIO!.get("call/" + "a".repeat(64) + ".wav")).toBeNull();
   fetchMock.assertNoPendingInterceptors();
 });
+it("the audio step stores the audio and writes the audio and storage costs", async () => {
+  const s = stub();
+  await seed(s, {
+    ...record(),
+    stage: "preparing_audio",
+    step: "audio",
+    claimed: false,
+    script: "An automated message from Example. Hello.",
+    deadline: Date.now() + 30000,
+  });
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  const eleven = fetchMock.get("https://api.elevenlabs.io");
+  eleven
+    .intercept({ path: "/v1/user/subscription", method: "GET" })
+    .reply(200, { status: "active", character_count: 0, character_limit: 10000 });
+  eleven
+    .intercept({ path: "/v1/voices/example", method: "GET" })
+    .reply(200, { voice_id: "example" });
+  eleven
+    .intercept({ path: "/v1/models", method: "GET" })
+    .reply(200, [{ model_id: "eleven_multilingual_v2", can_do_text_to_speech: true }]);
+  eleven
+    .intercept({ path: "/v1/text-to-speech/example?output_format=ulaw_8000", method: "POST" })
+    .reply(200, "xx");
+  await runInDurableObject(s, async (instance) => {
+    await (instance as CallCoordinator).alarm();
+  });
+  const got = await read(s);
+  expect(got?.stage).toBe("audio_ready");
+  expect(got?.costs.audio?.source).toBe("estimate");
+  expect(got?.costs.storage?.source).toBe("estimate");
+  expect(got?.costs.storage?.estimateUsd).toBe(
+    JSON.parse(bindings.CALL_RATES_JSON as string).storageAllowanceUsd,
+  );
+  fetchMock.assertNoPendingInterceptors();
+});
 it("erases sensitive fields after a day while keeping a replay tombstone", async () => {
   const s = stub();
   await seed(s, {

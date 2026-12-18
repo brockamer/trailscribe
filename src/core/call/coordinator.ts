@@ -432,13 +432,17 @@ export class CallCoordinator {
         }
       }
       // Persist the paid result first; alert work is awaited afterwards and never changes it.
-      await this.advance(r, (current) => {
-        current.script = script.text;
-        current.costs.script = scriptCost(script.usage, c.rates);
-        current.stage = "preparing_audio";
-        current.step = "audio";
-      });
-      await settleAlerts();
+      // The wait sits in a finally so a failed write still lets pending alerts finish.
+      try {
+        await this.advance(r, (current) => {
+          current.script = script.text;
+          current.costs.script = scriptCost(script.usage, c.rates);
+          current.stage = "preparing_audio";
+          current.step = "audio";
+        });
+      } finally {
+        await settleAlerts();
+      }
     } else if (r.step === "audio") {
       const quota = await inspectSubscription(c);
       if (quota.remainingCredits < r.script!.length * c.rates.ttsCreditsPerChar)

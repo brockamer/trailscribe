@@ -166,6 +166,44 @@ it("a failed refusal send still blocks admission after enabling", async () => {
   expect(lines.filter((l) => l.includes("call_replay_skipped"))).toHaveLength(1);
 });
 
+it("a call admitted while enabled gets the disabled reply, not a second admission, when redelivered after disabling", async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({ accepted: true }));
+  const env = makeTestEnv({
+    ...callBindings(),
+    CALL_ENABLED: "true",
+    TS_CALL_AUDIO: {} as R2Bucket,
+    TS_CALLS: {
+      idFromName: () => ({}),
+      get: () => ({ fetch }),
+    } as unknown as DurableObjectNamespace,
+  });
+  const body = structuredClone(fixture);
+  body.Events[0].freeText = "!call 2025550123 PRIVATE_NOTE";
+  const post = () =>
+    makeApp().request(
+      "/garmin/ipc",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-outbound-auth-token": env.GARMIN_INBOUND_TOKEN,
+        },
+        body: JSON.stringify(body),
+      },
+      env as Env,
+    );
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const send = vi.mocked(sendReply);
+  send.mockClear();
+  await post();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  Object.assign(env, { CALL_ENABLED: "false" });
+  const res = await post();
+  expect(res.status).toBe(200);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(send.mock.calls)).toContain("Calls are not available.");
+});
+
 async function postCall(env: Env) {
   const body = structuredClone(fixture);
   body.Events[0].freeText = "!call 2025550123 PRIVATE_NOTE";

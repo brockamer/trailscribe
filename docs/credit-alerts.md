@@ -8,6 +8,8 @@ TrailScribe tells you when an AI provider is about to run out of credit, or alre
 - **A credit refusal during a command.** OpenRouter answers 402, or 403 with a message about credit, budget or limit. Replicate answers 402.
 - **A Replicate low-credit warning.** Replicate answers 429 with a message that mentions credit. This means the account has under $10 left and image requests are rate-limited.
 
+Call scripts (the `!call` LLM step) also feed these alerts. The call coordinator waits up to 10 seconds for an alert to send before it moves on (`call_credit_alert_wait_timeout` in `docs/call-setup.md`).
+
 ## Who gets alerts
 
 1. Email goes to the `alerts` alias in `ADDRESS_BOOK_JSON`. If the alias is missing, no email is sent and `credit_alert_no_email` is logged.

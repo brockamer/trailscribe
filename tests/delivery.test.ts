@@ -69,3 +69,27 @@ describe("deliverCommandResult (#268)", () => {
     expect(sendReplyMock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("deliverCommandResult — cost suffix unavailable (I2)", () => {
+  test("an unreadable call total omits the suffix and still sends the reply", async () => {
+    const e = {
+      ...makeTestEnv(),
+      APPEND_COST_SUFFIX: "true",
+      TS_CALLS: {
+        idFromName: () => "id",
+        get: () => ({ fetch: async () => new Response("down", { status: 503 }) }),
+      },
+    } as unknown as Env;
+    const ok = await deliverCommandResult(e, "k-i2", "123456789012345", { body: "hello" });
+    expect(ok).toBe(true);
+    expect(sendReplyMock).toHaveBeenCalledTimes(1);
+    const pages = sendReplyMock.mock.calls[0][1] as string[];
+    expect(pages.join("")).toContain("hello");
+    expect(pages.join("")).not.toContain("$");
+    const lines = vi
+      .mocked(console.error)
+      .mock.calls.map((c) => String(c[0]))
+      .concat(vi.mocked(console.log).mock.calls.map((c) => String(c[0])));
+    expect(lines.filter((l) => l.includes("cost_suffix_unavailable"))).toHaveLength(1);
+  });
+});

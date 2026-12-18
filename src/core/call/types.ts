@@ -65,12 +65,16 @@ export interface CallRecord extends CallRequest {
   deadline: number;
   day: string;
   reservation: number;
+  /** Microdollars currently held in reserved:<day> for this call. */
+  held?: number;
   tokenReservation?: number;
   priceCheckAt?: number;
   priceChecks?: number;
   outcome?: CallOutcome;
   failedStep?: "preflight" | "script" | "audio" | "dial";
   mediaServed?: boolean;
+  /** The failed step was refused before any paid request was sent. */
+  stepNotStarted?: boolean;
   reason?: string;
   quote?: DestinationQuote;
   script?: string;

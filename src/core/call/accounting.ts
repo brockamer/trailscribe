@@ -11,7 +11,11 @@ export function usageTotals(r: CallRecord): CallTotals {
   const costs = Object.values(r.costs);
   const uncertain =
     r.stage !== "terminal" ||
-    ["unknown", "preparation_uncertain", "failed", "not_placed"].includes(r.outcome ?? "");
+    ["unknown", "preparation_uncertain"].includes(r.outcome ?? "") ||
+    (r.outcome === "not_placed" &&
+      (r.failedStep === "script" || r.failedStep === "audio") &&
+      !r.costs[r.failedStep] &&
+      !r.stepNotStarted);
   const hasCall = !!(r.sid || r.hadCallSid);
   const measured = costs.reduce((s, x) => s + (x.actualUsd ?? x.estimateUsd), 0);
   const telephone =
@@ -28,7 +32,9 @@ export function usageTotals(r: CallRecord): CallTotals {
     credits: costs.reduce((s, x) => s + (x.credits ?? 0), 0),
     tokens: r.costs.script
       ? (r.costs.script.promptTokens ?? 0) + (r.costs.script.completionTokens ?? 0)
-      : (r.tokenReservation ?? 0),
+      : r.stepNotStarted && r.failedStep === "script" && r.outcome === "not_placed"
+        ? 0
+        : (r.tokenReservation ?? 0),
   };
 }
 /** Compose existing text totals and call usage without writing either back to KV. */

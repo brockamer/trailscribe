@@ -670,7 +670,9 @@ it("accounting writes nothing when usage is unchanged and updates both aggregate
       instance,
     );
     await account(r);
-    expect(puts.length).toBe(3);
+    // Two totals keys, the reservation release, and the record itself.
+    expect(puts.length).toBe(4);
+    expect(puts).toContain("reserved:" + r.day);
     puts.length = 0;
     await account(r);
     expect(puts).toEqual([]);
@@ -764,4 +766,486 @@ it("downgrade control: stage audio_ready keeps a pre-dial outcome", async () => 
   const { r, lines } = await expiredPreDial({ stage: "audio_ready" });
   expect(r?.outcome).toBe("preparation_uncertain");
   expect(lines.some((l) => l.includes("call_outcome_downgraded"))).toBe(false);
+});
+async function reservedAfterAlarm(extra: Partial<CallRecord>, alarms = 1) {
+  const s = stub();
+  const r = { ...record(), stage: "terminal" as const, held: 900000, ...extra };
+  await seed(s, r);
+  await runInDurableObject(s, async (_i, state) => {
+    await state.storage.put("reserved:" + r.day, 900000);
+  });
+  for (let i = 0; i < alarms; i++)
+    await runInDurableObject(s, async (instance) => {
+      await (instance as CallCoordinator).alarm();
+    });
+  return runInDurableObject(s, async (_i, state) => state.storage.get<number>("reserved:" + r.day));
+}
+const paidScript = { script: { estimateUsd: 0.03, source: "estimate" as const } };
+it("reservation is released to the measured cost once, and not twice", async () => {
+  const notPlaced = {
+    outcome: "not_placed" as const,
+    failedStep: "script" as const,
+    costs: paidScript,
+  };
+  expect(await reservedAfterAlarm(notPlaced)).toBe(30000);
+  expect(await reservedAfterAlarm(notPlaced, 2)).toBe(30000);
+});
+it("reservation is kept for an unknown outcome", async () => {
+  expect(await reservedAfterAlarm({ outcome: "unknown", costs: paidScript })).toBe(900000);
+});
+it("an already-accounted record with unchanged totals still releases its reservation", async () => {
+  const s = stub();
+  const r = {
+    ...record(),
+    stage: "terminal" as const,
+    outcome: "sequence_finished" as const,
+    held: 900000,
+  };
+  await seed(s, r);
+  await runInDurableObject(s, async (instance, state) => {
+    await state.storage.put("reserved:" + r.day, 900000);
+    const account = (instance as unknown as { account(r: CallRecord): Promise<void> }).account.bind(
+      instance,
+    );
+    await account(r);
+    await state.storage.put("reserved:" + r.day, 0);
+    const cur = (await state.storage.get<CallRecord>("call:" + r.key))!;
+    // Totals match, but the hold is stale: the release must still run.
+    cur.held = 900000;
+    await state.storage.put("call:" + r.key, cur);
+    await state.storage.put("reserved:" + r.day, 900000);
+    await account(r);
+    expect(await state.storage.get<number>("reserved:" + r.day)).toBe(0);
+    await account(r);
+    expect(await state.storage.get<number>("reserved:" + r.day)).toBe(0);
+  });
+});
+it("a billed but invalid script response records its spend and releases the reservation", async () => {
+  const s = stub();
+  const r = {
+    ...record(),
+    claimed: false,
+    stage: "preparing_script" as const,
+    step: "script" as const,
+  };
+  await seed(s, r);
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  fetchMock
+    .get("https://llm.test")
+    .intercept({ path: "/chat/completions", method: "POST" })
+    .reply(200, {
+      choices: [{ message: { content: "not json" }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150, cost: 0.03 },
+    });
+  const reserved = await runInDurableObject(s, async (instance, state) => {
+    Object.assign((instance as unknown as { env: Env }).env, {
+      LLM_BASE_URL: "https://llm.test",
+      LLM_API_KEY: "x",
+      LLM_MODEL: "m",
+      LLM_PROVIDER_HEADERS_JSON: "",
+    });
+    await state.storage.put("reserved:" + r.day, 900000);
+    await (instance as CallCoordinator).alarm();
+    await (instance as CallCoordinator).alarm();
+    return state.storage.get<number>("reserved:" + r.day);
+  });
+  const after = await read(s);
+  expect(after?.outcome).toBe("not_placed");
+  expect(after?.failedStep).toBe("script");
+  expect(after?.costs.script).toMatchObject({ actualUsd: 0.03, source: "actual" });
+  expect(reserved).toBe(30000);
+  fetchMock.assertNoPendingInterceptors();
+});
+it("a failed script cost write keeps the original script failure outcome", async () => {
+  const s = stub();
+  const r = {
+    ...record(),
+    claimed: false,
+    stage: "preparing_script" as const,
+    step: "script" as const,
+  };
+  await seed(s, r);
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  fetchMock
+    .get("https://llm.test")
+    .intercept({ path: "/chat/completions", method: "POST" })
+    .reply(200, {
+      choices: [{ message: { content: "not json" }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    });
+  const lines: string[] = [];
+  const warn = console.warn;
+  console.warn = (m: unknown) => void lines.push(String(m));
+  try {
+    await runInDurableObject(s, async (instance) => {
+      Object.assign((instance as unknown as { env: Env }).env, {
+        LLM_BASE_URL: "https://llm.test",
+        LLM_API_KEY: "x",
+        LLM_MODEL: "m",
+        LLM_PROVIDER_HEADERS_JSON: "",
+      });
+      const co = instance as unknown as { change: (...a: unknown[]) => Promise<unknown> };
+      const orig = co.change.bind(instance);
+      let n = 0;
+      co.change = async (...a: unknown[]) => {
+        if (++n === 2) throw new Error("storage");
+        return orig(...a);
+      };
+      await (instance as CallCoordinator).alarm();
+      await (instance as CallCoordinator).alarm();
+    });
+  } finally {
+    console.warn = warn;
+  }
+  const after = await read(s);
+  expect(after?.outcome).toBe("not_placed");
+  expect(after?.failedStep).toBe("script");
+  expect(lines.some((l) => l.includes("call_script_cost_write_failed"))).toBe(true);
+});
+it("a 402 from the script request ends as not placed at the script step", async () => {
+  const s = stub();
+  const r = {
+    ...record(),
+    claimed: false,
+    stage: "preparing_script" as const,
+    step: "script" as const,
+  };
+  await seed(s, r);
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  fetchMock
+    .get("https://llm.test")
+    .intercept({ path: "/chat/completions", method: "POST" })
+    .reply(402, "no credit");
+  await runInDurableObject(s, async (instance) => {
+    Object.assign((instance as unknown as { env: Env }).env, {
+      LLM_BASE_URL: "https://llm.test",
+      LLM_API_KEY: "x",
+      LLM_MODEL: "m",
+      LLM_PROVIDER_HEADERS_JSON: "",
+    });
+    await (instance as CallCoordinator).alarm();
+    await (instance as CallCoordinator).alarm();
+  });
+  const after = await read(s);
+  expect(after?.outcome).toBe("not_placed");
+  expect(after?.failedStep).toBe("script");
+  fetchMock.assertNoPendingInterceptors();
+});
+
+it("preflight checks the budget for the record's admission day", async () => {
+  const s = stub();
+  const day = "2026-01-05";
+  const r = {
+    ...record(),
+    stage: "admitted",
+    step: "preflight",
+    claimed: false,
+    day,
+  } as CallRecord;
+  await seed(s, r);
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  fetchMock
+    .get("https://lookups.twilio.com")
+    .intercept({ path: /^\/v2\/PhoneNumbers\// })
+    .reply(200, JSON.stringify({ valid: true, country_code: "US", phone_number: "+12025550124" }));
+  fetchMock
+    .get("https://pricing.twilio.com")
+    .intercept({ path: /^\/v2\/Voice\/Numbers\// })
+    .reply(
+      200,
+      JSON.stringify({ price_unit: "USD", outbound_call_prices: [{ current_price: "0.02" }] }),
+    );
+  const eleven = fetchMock.get("https://api.elevenlabs.io");
+  eleven
+    .intercept({ path: "/v1/user/subscription", method: "GET" })
+    .reply(200, { status: "active", character_count: 0, character_limit: 100000 });
+  eleven
+    .intercept({ path: "/v1/voices/example", method: "GET" })
+    .reply(200, { voice_id: "example" });
+  eleven
+    .intercept({ path: "/v1/models", method: "GET" })
+    .reply(200, [{ model_id: "eleven_multilingual_v2", can_do_text_to_speech: true }]);
+  const keys: string[] = [];
+  await runInDurableObject(s, async (instance) => {
+    Object.assign((instance as unknown as { env: Env }).env, {
+      DAILY_TOKEN_BUDGET: "50000",
+      TS_LEDGER: {
+        get: async (key: string) => {
+          keys.push(key);
+          return key === "ledger:" + day
+            ? { period: day, prompt_tokens: 49000, completion_tokens: 900 }
+            : null;
+        },
+      },
+    });
+    await (instance as CallCoordinator).alarm();
+  });
+  expect(keys).toEqual(["ledger:" + day]);
+  const after = await read(s);
+  expect(after?.outcome).toBe("not_placed");
+  expect(after?.failedStep).toBe("preflight");
+});
+const TOO_OLD = "No call placed: the message got too old to play. Resend if still needed.";
+async function tooOldAt(step: "script" | "audio", ageMin: number) {
+  const s = stub();
+  const r = {
+    ...record(),
+    claimed: false,
+    stage: step === "script" ? ("preparing_script" as const) : ("preparing_audio" as const),
+    step,
+    script: step === "audio" ? "hello there" : undefined,
+    held: 900000,
+    receivedAt: Date.now() - ageMin * 60000,
+    deadline: Date.now() + 30000,
+  };
+  await seed(s, r);
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  const llm = fetchMock.get("https://llm.test");
+  llm.intercept({ path: "/chat/completions", method: "POST" }).reply(200, {});
+  fetchMock
+    .get("https://api.elevenlabs.io")
+    .intercept({ path: /.*/, method: "POST" })
+    .reply(200, "x");
+  await runInDurableObject(s, async (instance, state) => {
+    Object.assign((instance as unknown as { env: Env }).env, {
+      LLM_BASE_URL: "https://llm.test",
+      LLM_API_KEY: "x",
+      LLM_MODEL: "m",
+      LLM_PROVIDER_HEADERS_JSON: "",
+    });
+    await state.storage.put("reserved:" + r.day, 900000);
+    await (instance as CallCoordinator).alarm();
+  });
+  return { s, r };
+}
+for (const step of ["script", "audio"] as const)
+  it(`does not pay for the ${step} step when the message is too old`, async () => {
+    const { s, r } = await tooOldAt(step, 13);
+    const got = await read(s);
+    expect(got?.outcome).toBe("not_placed");
+    expect(got?.failedStep).toBe(step);
+    expect(got?.reason).toBe(TOO_OLD);
+    expect(got?.stepNotStarted).toBe(true);
+    await runInDurableObject(s, async (_i, state) => {
+      expect(await state.storage.get("active")).toBeUndefined();
+    });
+    const pending = fetchMock.pendingInterceptors();
+    expect(pending.length).toBe(2);
+    // Release happened in the same alarm's accounting pass.
+    const reserved = await runInDurableObject(s, async (_i, state) =>
+      state.storage.get<number>("reserved:" + r.day),
+    );
+    expect(reserved).toBe(0);
+    await drainPaidInterceptors();
+  });
+async function drainPaidInterceptors() {
+  const origins = fetchMock.pendingInterceptors().map((p) => p.origin);
+  if (origins.includes("https://llm.test"))
+    await fetch("https://llm.test/chat/completions", { method: "POST" });
+  if (origins.includes("https://api.elevenlabs.io"))
+    await fetch("https://api.elevenlabs.io/x", { method: "POST" });
+  fetchMock.assertNoPendingInterceptors();
+}
+it("a message 5 minutes old still starts the script step (too old control)", async () => {
+  const { s } = await tooOldAt("script", 5);
+  expect((await read(s))?.reason).not.toBe(TOO_OLD);
+  // The OpenRouter request was made (consumed); only the speech interceptor remains.
+  const pending = fetchMock.pendingInterceptors();
+  expect(pending.map((p) => p.origin)).toEqual(["https://api.elevenlabs.io"]);
+  await drainPaidInterceptors();
+});
+it("a script step already claimed and past its deadline stays preparation_uncertain with its reservation", async () => {
+  const s = stub();
+  const r = {
+    ...record(),
+    stage: "preparing_script" as const,
+    step: "script" as const,
+    claimed: true,
+    held: 900000,
+    receivedAt: Date.now() - 13 * 60000,
+    deadline: Date.now() - 1,
+  };
+  await seed(s, r);
+  await runInDurableObject(s, async (instance, state) => {
+    await state.storage.put("reserved:" + r.day, 900000);
+    await (instance as CallCoordinator).alarm();
+  });
+  const got = await read(s);
+  expect(got?.outcome).toBe("preparation_uncertain");
+  expect(got?.stepNotStarted).toBeUndefined();
+  const reserved = await runInDurableObject(s, async (_i, state) =>
+    state.storage.get<number>("reserved:" + r.day),
+  );
+  expect(reserved).toBe(900000);
+});
+function llmOk(s: string) {
+  fetchMock
+    .get("https://llm.test")
+    .intercept({ path: "/chat/completions", method: "POST" })
+    .reply(200, {
+      choices: [{ message: { content: JSON.stringify({ text: s }) }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
+    });
+}
+const llmEnv = {
+  LLM_BASE_URL: "https://llm.test",
+  LLM_API_KEY: "x",
+  LLM_MODEL: "m",
+  LLM_PROVIDER_HEADERS_JSON: "",
+};
+it("a hanging alert promise does not stop the paid script being persisted (I1)", async () => {
+  const s = stub();
+  await seed(s, {
+    ...record(),
+    claimed: false,
+    stage: "preparing_script",
+    step: "script",
+    held: 900000,
+    reservation: 900000,
+  });
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  llmOk("hello there");
+  let release!: () => void;
+  const gate = new Promise<null>((resolve) => (release = () => resolve(null)));
+  let alarm!: Promise<void>;
+  const got = await runInDurableObject(s, async (instance, state) => {
+    Object.assign((instance as unknown as { env: Env }).env, llmEnv, {
+      TS_CACHE: { get: () => gate, delete: async () => {} },
+    });
+    alarm = (instance as CallCoordinator).alarm();
+    for (let i = 0; i < 100; i++) {
+      const cur = await state.storage.get<CallRecord>("call:" + "a".repeat(64));
+      if (cur?.step === "audio") return cur;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    return undefined;
+  });
+  expect(got?.stage).toBe("preparing_audio");
+  expect(got?.script).toContain("hello there");
+  release();
+  await alarm;
+});
+it("finish does not mark a claimed record stepNotStarted (M1)", async () => {
+  const s = stub();
+  await seed(s, {
+    ...record(),
+    claimed: true,
+    stage: "preparing_script",
+    step: "script",
+  });
+  await runInDurableObject(s, async (instance) => {
+    await (instance as unknown as { finish: (...a: unknown[]) => Promise<void> }).finish(
+      "a".repeat(64),
+      "not_placed",
+      "x",
+      undefined,
+      "script",
+      { stepNotStarted: true },
+    );
+  });
+  const after = await read(s);
+  expect(after?.stage).toBe("terminal");
+  expect(after?.stepNotStarted).toBeUndefined();
+});
+it("claim resets the stale flag at the start of each attempt (M2)", async () => {
+  const s = stub();
+  await seed(s, {
+    ...record(),
+    claimed: false,
+    stage: "preparing_script",
+    step: "script",
+  });
+  const calls: boolean[] = [];
+  await runInDurableObject(s, async (instance) => {
+    const rec = await (
+      instance as unknown as { state: DurableObjectState }
+    ).state.storage.get<CallRecord>("call:" + "a".repeat(64));
+    await (instance as unknown as { claim: (...a: unknown[]) => Promise<unknown> }).claim(
+      rec,
+      1000,
+      (stale: boolean) => calls.push(stale),
+    );
+  });
+  expect(calls[0]).toBe(false);
+  expect(calls).not.toContain(true);
+});
+it("audio step re-checks freshness after the quota lookup and does not synthesize (M6)", async () => {
+  const s = stub();
+  // 11 minutes old: fresh at claim (cutoff 12 min), stale once the quota call has "taken" 2 min.
+  await seed(s, {
+    ...record(),
+    claimed: false,
+    stage: "preparing_audio",
+    step: "audio",
+    script: "hello there",
+    held: 900000,
+    reservation: 900000,
+    receivedAt: Date.now() - 11 * 60000,
+    deadline: Date.now() + 30000,
+  });
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  const eleven = fetchMock.get("https://api.elevenlabs.io");
+  let skew = 0;
+  const realNow = Date.now.bind(Date);
+  eleven.intercept({ path: "/v1/user/subscription", method: "GET" }).reply(200, () => {
+    skew = 120000;
+    return { status: "active", character_count: 0, character_limit: 10000 };
+  });
+  eleven
+    .intercept({ path: "/v1/voices/example", method: "GET" })
+    .reply(200, { voice_id: "example" });
+  eleven
+    .intercept({ path: "/v1/models", method: "GET" })
+    .reply(200, [{ model_id: "eleven_multilingual_v2", can_do_text_to_speech: true }]);
+  eleven.intercept({ path: /text-to-speech/, method: "POST" }).reply(200, "xx");
+  Date.now = () => realNow() + skew;
+  try {
+    await runInDurableObject(s, async (instance) => {
+      await (instance as CallCoordinator).alarm();
+    });
+  } finally {
+    Date.now = realNow;
+  }
+  const got = await read(s);
+  expect(got?.outcome).toBe("not_placed");
+  expect(got?.failedStep).toBe("audio");
+  expect(got?.reason).toBe(TOO_OLD);
+  expect(got?.stepNotStarted).toBeUndefined();
+  expect(fetchMock.pendingInterceptors().map((p) => String(p.path))).toEqual([
+    String(/text-to-speech/),
+  ]);
+  await fetch("https://api.elevenlabs.io/text-to-speech", { method: "POST" });
+});
+it("a completed call keeps the storage allowance in the reservation after release (M4)", async () => {
+  const s = stub();
+  const r = {
+    ...record(),
+    stage: "terminal" as const,
+    outcome: "sequence_finished" as const,
+    claimed: false,
+    reported: true,
+    reservation: 900000,
+    held: 900000,
+    costs: {
+      script: { estimateUsd: 0.04, source: "estimate" as const },
+      audio: { estimateUsd: 0.2, credits: 1000, source: "estimate" as const },
+      storage: { estimateUsd: 0.001, source: "estimate" as const },
+    },
+  };
+  await seed(s, r);
+  await runInDurableObject(s, async (instance, state) => {
+    await state.storage.put("reserved:" + r.day, 900000);
+    await (instance as CallCoordinator).alarm();
+  });
+  const reserved = await runInDurableObject(s, async (_i, state) =>
+    state.storage.get<number>("reserved:" + r.day),
+  );
+  expect(reserved).toBe(241000);
 });

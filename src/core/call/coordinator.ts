@@ -4,7 +4,13 @@ import type { Env } from "../../env.js";
 import { parseCallConfig, type CallConfig } from "./config.js";
 import type { CallRecord, CallRequest, CallTotals, CallOutcome } from "./types.js";
 import { admissionRefusal, estimateCallMicroUsd } from "./policy.js";
-import { callScriptRequest, generateCallScript } from "./script.js";
+import {
+  callScriptRequest,
+  generateCallScript,
+  scriptCost,
+  isValidUsage,
+  CallScriptError,
+} from "./script.js";
 import { normalizeUlaw, ulawToWav } from "./audio.js";
 import {
   lookupDestination,
@@ -14,6 +20,8 @@ import {
 } from "../../adapters/telephony/twilio.js";
 import { inspectSubscription, synthesizeOnce } from "../../adapters/ai/elevenlabs.js";
 import { buildReply } from "../reply.js";
+import { settleWithin } from "./settle.js";
+import { makeProviderWatch } from "../credit-alerts.js";
 import { sendReply } from "../../adapters/outbound/garmin-ipc-inbound.js";
 import { BUDGET_REJECTION_MESSAGE, checkBudget } from "../budget.js";
 import { appendCostSuffix } from "../../env.js";
@@ -168,11 +176,12 @@ export class CallCoordinator {
     reason?: string,
     terminalStatus?: string,
     failedStep?: CallRecord["failedStep"],
-    options: { createRejected?: boolean } = {},
+    options: { createRejected?: boolean; stepNotStarted?: boolean } = {},
   ): Promise<void> {
     await this.state.storage.transaction(async (tx) => {
       const r = await tx.get<CallRecord>("call:" + key);
       if (!r || r.stage === "terminal") return;
+      const wasUnstarted = !r.claimed && r.step === failedStep;
       const preDial = outcome === "not_placed" || outcome === "preparation_uncertain";
       const dialMayHaveHappened =
         !!r.sid ||
@@ -198,6 +207,7 @@ export class CallCoordinator {
           : outcome;
       r.reason = downgrade ? undefined : reason;
       if (failedStep) r.failedStep = failedStep;
+      if (options.stepNotStarted && wasUnstarted) r.stepNotStarted = true;
       r.terminalAt = Date.now();
       r.token = undefined;
       r.tokenHash = undefined;
@@ -244,12 +254,26 @@ export class CallCoordinator {
     if ((await this.state.storage.list({ prefix: "call:", limit: 1 })).size)
       await this.schedule(Date.now() + 60000);
   }
-  private async claim(r: CallRecord, timeout: number): Promise<CallRecord | undefined> {
+  private async claim(
+    r: CallRecord,
+    timeout: number,
+    onStale?: (stale: boolean) => void,
+  ): Promise<CallRecord | undefined> {
     let claimed = false;
     const result = await this.change(r.key, (current) => {
       claimed = false;
+      onStale?.(false);
       if (current.stage === "terminal" || current.claimed || current.generation !== r.generation)
         return;
+      // A paid step is never claimed for a message that can no longer play.
+      if (
+        onStale &&
+        (current.step === "script" || current.step === "audio") &&
+        Date.now() > current.receivedAt + MEDIA_TTL_MS - DIAL_MEDIA_MARGIN_MS
+      ) {
+        onStale(true);
+        return;
+      }
       current.claimed = true;
       current.generation++;
       current.deadline = Date.now() + timeout;
@@ -290,7 +314,21 @@ export class CallCoordinator {
     }
     const c = this.config();
     const timeout = original.step === "script" ? 90000 : original.step === "audio" ? 180000 : 30000;
-    const r = await this.claim(original, timeout);
+    let tooOld = false;
+    const r = await this.claim(original, timeout, (stale) => (tooOld = stale));
+    if (tooOld) {
+      // A script or audio step is claimed once and a claimed step never returns to unclaimed,
+      // so an unclaimed record here has sent no paid request for this step.
+      await this.finish(
+        original.key,
+        "not_placed",
+        "No call placed: the message got too old to play. Resend if still needed.",
+        undefined,
+        original.step as "script" | "audio",
+        { stepNotStarted: true },
+      );
+      return;
+    }
     if (!r) return;
     const signal = AbortSignal.timeout(timeout);
     if (r.step === "preflight") {
@@ -301,7 +339,11 @@ export class CallCoordinator {
       const inputBound =
         new TextEncoder().encode(JSON.stringify(callScriptRequest(r.note, c, this.env))).length +
         256;
-      const budget = await checkBudget({ ...this.env, TS_CALLS: undefined }, inputBound + 3000);
+      const budget = await checkBudget(
+        { ...this.env, TS_CALLS: undefined },
+        inputBound + 3000,
+        r.day,
+      );
       const daily = (await this.state.storage.get<CallTotals>("totals:" + r.day)) ?? blank();
       if (!budget.allowed || budget.remaining - daily.tokens < inputBound + 3000)
         throw new CallNotPlaced("No call placed. " + BUDGET_REJECTION_MESSAGE);
@@ -323,6 +365,7 @@ export class CallCoordinator {
           return false;
         await tx.put("reserved:" + r.day, used + reserve);
         current.reservation = reserve;
+        current.held = reserve;
         current.tokenReservation = inputBound + 3000;
         current.quote = quote;
         current.number = quote.e164;
@@ -344,25 +387,67 @@ export class CallCoordinator {
       }
       await this.schedule();
     } else if (r.step === "script") {
-      const script = await generateCallScript(r.note, c, this.env, signal);
+      let script: Awaited<ReturnType<typeof generateCallScript>>;
+      // A Durable Object has no request waitUntil: collect the alert work and settle it here.
+      const pending: Promise<unknown>[] = [];
+      const watch = makeProviderWatch(this.env, (p) => pending.push(p));
+      const settleAlerts = () =>
+        settleWithin(pending, 10_000, () =>
+          console.warn(
+            JSON.stringify({ event: "call_credit_alert_wait_timeout", level: "warn", key: r.key }),
+          ),
+        );
+      {
+        try {
+          script = await generateCallScript(r.note, c, this.env, signal, watch);
+        } catch (e) {
+          // A response was billed even though its content failed validation: record the spend
+          // before the record reaches terminal so accounting can release the reservation.
+          const usage = e instanceof CallScriptError ? e.usage : undefined;
+          // Deliberately no generation/deadline guard: billed usage must never be dropped.
+          if (isValidUsage(usage)) {
+            try {
+              await this.change(r.key, (current) => {
+                if (current.stage !== "terminal") current.costs.script = scriptCost(usage, c.rates);
+              });
+            } catch {
+              // Keep the original script error; a storage fault must not change the outcome.
+              console.warn(
+                JSON.stringify({
+                  event: "call_script_cost_write_failed",
+                  level: "warn",
+                  key: r.key,
+                }),
+              );
+            }
+          }
+          await settleAlerts();
+          throw e;
+        }
+      }
+      // Persist the paid result first; alert work is awaited afterwards and never changes it.
       await this.advance(r, (current) => {
         current.script = script.text;
-        current.costs.script = {
-          estimateUsd:
-            (script.usage.prompt_tokens * c.rates.llmInputPer1k) / 1000 +
-            (script.usage.completion_tokens * c.rates.llmOutputPer1k) / 1000,
-          actualUsd: script.usage.cost,
-          promptTokens: script.usage.prompt_tokens,
-          completionTokens: script.usage.completion_tokens,
-          source: script.usage.cost === undefined ? "estimate" : "actual",
-        };
+        current.costs.script = scriptCost(script.usage, c.rates);
         current.stage = "preparing_audio";
         current.step = "audio";
       });
+      await settleAlerts();
     } else if (r.step === "audio") {
       const quota = await inspectSubscription(c);
       if (quota.remainingCredits < r.script!.length * c.rates.ttsCreditsPerChar)
         throw new CallNotPlaced("No call placed: voice credits are low.");
+      // The quota lookup took time: re-check freshness before the paid synthesis.
+      if (Date.now() > r.receivedAt + MEDIA_TTL_MS - DIAL_MEDIA_MARGIN_MS) {
+        await this.finish(
+          r.key,
+          "not_placed",
+          "No call placed: the message got too old to play. Resend if still needed.",
+          undefined,
+          "audio",
+        );
+        return;
+      }
       const speech = await synthesizeOnce(r.script!, c, signal);
       const audio = ulawToWav(normalizeUlaw(speech.ulaw));
       const audioKey = "call/" + r.key + ".wav";
@@ -381,6 +466,8 @@ export class CallCoordinator {
           credits: r.script!.length * c.rates.ttsCreditsPerChar,
           source: "estimate",
         };
+        // Stored audio keeps its storage allowance in the settled cost.
+        current.costs.storage = { estimateUsd: c.rates.storageAllowanceUsd, source: "estimate" };
         current.stage = "audio_ready";
         current.step = "dial";
       });
@@ -738,9 +825,12 @@ export class CallCoordinator {
       if (!current) return;
       const totals = usageTotals(current);
       const old = current.accounted ?? blank();
+      const held = current.held ?? current.reservation;
+      const target = current.reservation > 0 ? Math.ceil(totals.estimateUsd * 1e6 - 1e-6) : held;
       if (
         (Object.keys(totals) as (keyof CallTotals)[]).every((k) => totals[k] === old[k]) &&
-        current.accounted
+        current.accounted &&
+        held === target
       )
         return;
       for (const period of [r.day, r.day.slice(0, 7)]) {
@@ -750,6 +840,18 @@ export class CallCoordinator {
         await tx.put("totals:" + period, aggregate);
       }
       current.accounted = totals;
+      if (current.reservation > 0) {
+        if (target !== held) {
+          const used = (await tx.get<number>("reserved:" + r.day)) ?? 0;
+          const next = used + target - held;
+          if (next < 0)
+            console.log(
+              JSON.stringify({ event: "call_reserved_clamped", level: "warn", day: r.day, next }),
+            );
+          await tx.put("reserved:" + r.day, Math.max(0, next));
+        }
+        current.held = target;
+      }
       await tx.put("call:" + r.key, current);
     });
   }

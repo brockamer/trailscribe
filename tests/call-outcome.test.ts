@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { formatCallOutcome, classifyStepError, isTimeout } from "../src/core/call/outcome.js";
-import { applyCreateResult } from "../src/core/call/create-result.js";
+import { applyCreateResult, MONITOR_AFTER_DIAL_MS } from "../src/core/call/create-result.js";
 import { CallNotPlaced, CallRefused } from "../src/core/call/errors.js";
 import { CallScriptError } from "../src/core/call/script.js";
 import { BUDGET_REJECTION_MESSAGE } from "../src/core/budget.js";
@@ -140,6 +140,53 @@ describe("applyCreateResult", () => {
     expect(applyCreateResult(r, { ambiguous: true }, 1000).action).toBe("ambiguous");
     expect(r.step).toBe("monitor");
     expect(r.sid).toBeUndefined();
+  });
+  it("keeps an earlier callback deadline when the sid binds", () => {
+    const r = {
+      ...base(),
+      sid,
+      claimed: true,
+      step: "monitor",
+      terminalStatus: "busy",
+      deadline: 1000 + 30000,
+    } as CallRecord;
+    applyCreateResult(r, { sid }, 1000);
+    expect(r.deadline).toBe(31000);
+  });
+  it("keeps an earlier callback deadline on an ambiguous result", () => {
+    const r = {
+      ...base(),
+      sid,
+      claimed: true,
+      step: "monitor",
+      terminalStatus: "busy",
+      deadline: 1000 + 30000,
+    } as CallRecord;
+    applyCreateResult(r, { ambiguous: true }, 1000);
+    expect(r.deadline).toBe(31000);
+  });
+  it("a rejection after an early callback is the ambiguous tail and keeps the deadline", () => {
+    const r = {
+      ...base(),
+      sid,
+      claimed: true,
+      step: "monitor",
+      terminalStatus: "busy",
+      deadline: 1000 + 30000,
+    } as CallRecord;
+    expect(applyCreateResult(r, { rejected: 403 }, 1000)).toEqual({ action: "ambiguous" });
+    expect(r.deadline).toBe(31000);
+    expect(r.sid).toBe(sid);
+  });
+  it("without a callback a bound sid gets now plus the monitor delay", () => {
+    const r = { ...base(), deadline: 5 } as CallRecord;
+    applyCreateResult(r, { sid }, 1000);
+    expect(r.deadline).toBe(1000 + MONITOR_AFTER_DIAL_MS);
+  });
+  it("without a callback the deadline is now plus the monitor delay", () => {
+    const r = { ...base(), deadline: 5 } as CallRecord;
+    applyCreateResult(r, { ambiguous: true }, 1000);
+    expect(r.deadline).toBe(1000 + MONITOR_AFTER_DIAL_MS);
   });
   it("leaves a terminal record or a different bound sid alone", () => {
     const t = { ...base(), stage: "terminal" } as CallRecord;

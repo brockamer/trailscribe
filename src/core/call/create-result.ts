@@ -6,6 +6,12 @@ import type { CallRecord } from "./types.js";
  */
 export const MONITOR_AFTER_DIAL_MS = 370000;
 
+/** An early signed callback already set a shorter deadline; the create merge must not push it out. */
+function monitorDeadline(current: CallRecord, now: number): number {
+  const late = now + MONITOR_AFTER_DIAL_MS;
+  return current.step === "monitor" ? Math.min(current.deadline, late) : late;
+}
+
 export type CreateResult = { sid: string } | { rejected: number } | { ambiguous: true };
 export type CreateDecision =
   | { action: "bound" }
@@ -28,13 +34,13 @@ export function applyCreateResult(
     if (current.sid && current.sid !== result.sid) return { action: "none" };
     current.sid = result.sid;
     current.stage = "active";
+    current.deadline = monitorDeadline(current, now);
     current.step = "monitor";
-    current.deadline = now + MONITOR_AFTER_DIAL_MS;
     current.claimed = true;
     return { action: "bound" };
   }
   if ("rejected" in result && !current.sid) return { action: "reject", status: result.rejected };
+  current.deadline = monitorDeadline(current, now);
   current.step = "monitor";
-  current.deadline = now + MONITOR_AFTER_DIAL_MS;
   return { action: "ambiguous" };
 }

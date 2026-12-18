@@ -218,7 +218,7 @@ export async function readOpenSessionStart(env: Env, imei: string): Promise<numb
  * before it belong to a closed outing, so a stale-written record is corrected
  * on read. A stamped record, or one the rebase empties, is closed (null). The
  * floor is the lowest start of an outing whose Stop may still arrive
- * (`previousStartedAt`, or the session the last Stop closed), so a `!note` or
+ * (the session the last Stop closed, or a LEGACY(#350) `previousStartedAt`), so a `!note` or
  * `!post` in the new session prunes below it only and a late Stop still finds
  * the earlier outing's entries.
  */

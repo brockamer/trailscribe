@@ -32,7 +32,7 @@ Living context file for Claude Code. Keep concise; update as decisions are made.
 
 **Shipped in Phase 2:** `!where`, `!weather`, `!drop`, `!brief`, `!ai`, `!camp`, `!blast`, `!share`, `!postimg`. The α-MVP deferral reasons remain in PRD §2 as history.
 
-**Shipped after Phase 2:** `!note <text>` (#300, track notes; PRD §8 D15).
+**Shipped after Phase 2:** `!note <text>` (#300, track notes; PRD §8 D15). Track resume across car restarts, tiny-trip refusal and 24/24 note/post caps shipped in #350 (PRD §8 D18).
 
 Parser is in `src/core/grammar.ts` (salvaged per Verdict B).
 

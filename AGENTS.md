@@ -63,6 +63,7 @@ src/
     ledger.ts                   # KV-backed ledger; real LLM token usage (post + track cost buckets, #173)
     tracking.ts                 # Mode B tracking sessions: mc=12 Stop Track → KML pull → post (#168)
     track-notes.ts              # per-session !note text + post links for the Stop Track post (#300)
+    track-start-record.ts       # track_start record helpers: legStarts, rebase against the last-stop tombstone (#350)
     track-metrics.ts            # distance/duration/elevation rollups from MapShare KML points
     units.ts                    # imperial rendering helpers (#195)
     budget.ts                   # daily token budget gate

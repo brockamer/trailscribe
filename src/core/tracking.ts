@@ -495,7 +495,8 @@ async function resolveStopWindow(
  * `{closedStartedAt, stoppedAt: closedAt}` (Q6-A, #300) so a later `!note` is
  * refused. Recomputed from the record each time, so a retry that finds it
  * already split, stamped, or gone writes nothing; it stamps only a record that
- * still holds a start at or before `closedAt`, never the next outing. Returns
+ * still holds a start at or before `closedAt`, not the next outing (a stale
+ * read can still slip past this; #153). Returns
  * the record left, or null when it was missing. Best-effort: the caller catches and logs.
  *
  * The cutoff is the later of this Stop and the tombstone, so a tombstone hidden
@@ -722,10 +723,13 @@ function isTooLongKml(v: unknown): v is TooLongKml {
   return typeof v === "object" && v !== null && (v as { tooLong?: unknown }).tooLong === true;
 }
 
-/** Cheap `<Placemark` count (no parse). */
+/**
+ * Cheap fix count (no parse): one `<when>` per track point. MapShare's trailing
+ * LineString placemark has none, so this is not a `<Placemark` count.
+ */
 function countPlacemarks(kml: string): number {
   let n = 0;
-  for (let i = kml.indexOf("<Placemark"); i !== -1; i = kml.indexOf("<Placemark", i + 1)) n++;
+  for (let i = kml.indexOf("<when>"); i !== -1; i = kml.indexOf("<when>", i + 1)) n++;
   return n;
 }
 
@@ -1012,8 +1016,12 @@ export async function handleStopTrack(
       // checkpoint holds a plain string and still works.
       kmlValue = await withCheckpoint<string | TooLongKml>(env, idemKey, "track_kml", async () => {
         const kml = await fetchMapShareKml(env, startedAt, closedAt);
+        // UTF-8 bytes are never fewer than UTF-16 units, so a long string is
+        // over the limit without encoding it (no copy of a multi-MB body).
         const bytes =
-          kml.length * 3 <= TRACK_KML_MAX_BYTES ? kml.length : new TextEncoder().encode(kml).length;
+          kml.length * 3 <= TRACK_KML_MAX_BYTES || kml.length > TRACK_KML_MAX_BYTES
+            ? kml.length
+            : new TextEncoder().encode(kml).length;
         if (bytes > TRACK_KML_MAX_BYTES) {
           return { tooLong: true, bytes, placemarks: countPlacemarks(kml) };
         }
@@ -1049,7 +1057,19 @@ export async function handleStopTrack(
 
     // A Stop already published (by older code, say) is honoured before the
     // newer refusals: replay the checkpointed post and send its success SMS.
-    const alreadyPublished = await isCheckpointDone(env, idemKey, "track_publish");
+    // A read failure counts as not published: the old refusal stands.
+    let alreadyPublished = false;
+    try {
+      alreadyPublished = await isCheckpointDone(env, idemKey, "track_publish");
+    } catch (err) {
+      log({
+        event: "track_publish_check_failed",
+        level: "warn",
+        imei: event.imei,
+        idemKey,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
 
     if (isTooLongKml(kmlValue) && !alreadyPublished) {
       log({
@@ -1343,7 +1363,7 @@ export async function handleStopTrack(
             if (r.legStarts.length > 0) rebased.legStarts = r.legStarts;
             // LEGACY(#350): remove 24 h after deploy
             // Drop the pointer to the outing this Stop just closed, so it cannot
-            // post twice (an old stored `current` window over an old-code record),
+            // post twice through this pointer (an old stored `current` window over an old-code record),
             // and drop it whenever the rebase promoted a later leg: that record is
             // the next outing, and the split never carries the pointer either.
             if (

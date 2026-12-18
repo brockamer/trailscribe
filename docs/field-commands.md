@@ -79,7 +79,7 @@ If Garmin delivers the same Stop Track again, TrailScribe resumes from the step 
 - A Start and Stop under 2 minutes at one spot gets "too brief". Nothing is posted.
 - A very long outing (more than about 16 hours of moving at 2-minute tracking, or about 4 hours at 30 seconds) gets "Track too long to post". Nothing is posted. This keeps the service inside its free computing limit; a later change will post long outings again.
 - A restart keeps your notes alive. Notes from every leg reach the post.
-- A session is open from Start Track until Stop Track runs. After any Stop Track, even one that answered "no breadcrumbs", "too brief" or an error, `!note` answers `No open track; note not saved. Use !drop for a private note.` until the next Start Track. A note sent before Start Track gets the same reply.
+- A session is open from Start Track until Stop Track runs. After any Stop Track for the open outing, even one that answered "no breadcrumbs", "too brief" or an error, `!note` answers `No open track; note not saved. Use !drop for a private note.` until the next Start Track. A note sent before Start Track gets the same reply.
 - `!note` makes no LLM call. It writes a zero-cost ledger entry under `note`.
 - **Caveat:** a track with no Stop at all (for example, the battery died) keeps accepting notes for up to 24 hours. They are answered "Noted" but never used. After a Stop that answered "no breadcrumbs" or "too brief", the notes stay stored: pressing Stop Track again still uses them, but a new Start Track begins a fresh session and those earlier notes are not used.
 

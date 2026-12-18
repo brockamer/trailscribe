@@ -124,7 +124,7 @@ handlers; MapShare page URLs come from `MAPSHARE_BASE` + `MAPSHARE_KEY`.
 | `TS_LEDGER`      | `ledger:<YYYY-MM>` and `ledger:<YYYY-MM-DD>` usage rollups                                                                   |
 | `TS_CONTEXT`     | `ctx:<imei>` rolling window (30 d); `fieldlog:<imei>` journal entries                                                        |
 | `TS_CACHE`       | `geo:<lat>:<lon>` place names (24 h); Open-Meteo weather (1 h); `replicate:webhook-secret` Replicate signing secret (no TTL) |
-| `TS_TRACKS`      | Mode B session state: `track_start:`, `track_last_stop:`, `track_interval:`, `track_events:`, `track:` keys                  |
+| `TS_TRACKS`      | Mode B session state: `track_start:`, `track_last_stop:`, `track_notes:`, `track_interval:`, `track_events:`, `track:` keys  |
 
 ## Tracking sessions (Mode B)
 
@@ -141,7 +141,7 @@ A Start while an outing is open is a resume (a car restart), logged
 `legStarts` (at most 24, oldest dropped); `legStarts` replaces #342's
 `previousStartedAt`. A Stop closes `[first start, Stop]`. A late Stop splits the
 starts after it off as the next open outing (`track_stop_splits_outing`). The
-`track_last_stop:<imei>` tombstone records the last Stop; every read of
+`track_last_stop:<imei>` tombstone records the last Stop; every new-path read of
 `track_start` is rebased against it, and a Start older than its `closedAt` is
 ignored (`older_than_stop`). A session whose points span under 120 s and under
 0.2 km is refused with the "too brief" reply, and a MapShare KML over 1 MiB is

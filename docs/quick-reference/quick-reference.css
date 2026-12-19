@@ -63,7 +63,6 @@ code {
 h2,
 .replies caption,
 .tag,
-.state,
 .sos-head {
   font-size: var(--label);
   font-weight: 700;
@@ -249,29 +248,6 @@ h2 em {
 .cmd dd code,
 .mini dd code {
   color: var(--ink);
-}
-
-/* !call is switched by data-call on <html>; the build script sets it. */
-.state {
-  font-style: italic;
-  font-weight: 500;
-  letter-spacing: 0.06em;
-  color: var(--ink-3);
-}
-
-[data-call="inactive"] .call dt code,
-[data-call="inactive"] .call dt code b,
-[data-call="inactive"] .call dd {
-  color: var(--ink-3);
-}
-
-[data-call="inactive"] .call .tag {
-  border-color: var(--ink-3);
-  color: var(--ink-3);
-}
-
-[data-call="active"] .call .state {
-  display: none;
 }
 
 /* System: three short entries side by side, at body size. */

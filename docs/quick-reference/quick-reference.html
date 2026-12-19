@@ -1,12 +1,12 @@
 <!doctype html>
 <!--
-  TrailScribe field quick reference (#351). One US Letter page.
+  TrailScribe field quick reference. One US Letter page.
   Source of truth for the text: docs/field-commands.md and src/core/grammar.ts.
   Text: ASD-STE100. Command syntax passes through verbatim.
   Build: scripts/build-quick-reference.sh (writes the PDF next to this file).
   Do not put private data here: no addresses, IMEIs, phone numbers, aliases or codes.
 -->
-<html lang="en" data-call="inactive">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <title>TrailScribe — Field Quick Reference</title>
@@ -99,10 +99,9 @@
                 </dt>
                 <dd>Sends the same email to each address in the <code>all</code> group.</dd>
               </div>
-              <div class="cmd call">
+              <div class="cmd">
                 <dt>
                   <code><b>!call</b> &lt;US number&gt; &lt;note&gt;</code><i class="tag">AI</i>
-                  <i class="state">Not active yet</i>
                 </dt>
                 <dd>A voice reads your note in a call. It records no reply.</dd>
               </div>
@@ -257,6 +256,10 @@
                 160 characters each.
               </li>
               <li>
+                If the device restarts and starts the track again, the outing continues. You get one
+                post.
+              </li>
+              <li>
                 Stop the track. TrailScribe reads MapShare and publishes one post with the distance,
                 time, elevation and a story. The post shows links to the posts that you sent during
                 the track.
@@ -285,7 +288,13 @@
                 </tr>
                 <tr>
                   <th><code>Track too brief</code></th>
-                  <td>The device sent only 1 position. Move sooner after you&nbsp;start.</td>
+                  <td>
+                    The track was very short, or the device sent 1 position. There is no&nbsp;post.
+                  </td>
+                </tr>
+                <tr>
+                  <th><code>Track too long</code></th>
+                  <td>The track has too many positions to post. There is no&nbsp;post.</td>
                 </tr>
                 <tr>
                   <th><code>Track failed</code></th>
@@ -299,8 +308,8 @@
 
       <footer class="colophon">
         <span>TrailScribe Field Quick Reference</span>
-        <span>TS-QR-1 · Rev {{REV}}</span>
-        <span>Text: ASD-STE100</span>
+        <span>{{REV}}</span>
+        <span>For emergencies, use Garmin&nbsp;SOS</span>
       </footer>
     </main>
   </body>

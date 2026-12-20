@@ -193,6 +193,15 @@ CALL_ENABLED = "false"
 CALL_SENDER_NAME = "TrailScribe"
 CALL_PUBLIC_ORIGIN = "https://trailscribe.trailscribe.workers.dev"
 ELEVENLABS_MODEL_ID = "eleven_flash_v2_5"
+# Spending limits (Q-TSCALL-1): at most $1 per call, $5 of calls per UTC day.
+# These are the code's defaults and maxima; a call that would exceed them is
+# refused before anything is paid for.
+CALL_MAX_USD = "1"
+CALL_DAILY_MAX_USD = "5"
+# Dated prices (docs/call-setup.md): OpenRouter list price for LLM_MODEL,
+# ElevenLabs Starter $6 / 30,000 credits at the conservative 0.5 credit/char
+# flash multiplier, R2 allowance per call. Reverify within 30 days.
+CALL_RATES_JSON = '{"llmInputPer1k":0.004,"llmOutputPer1k":0.02,"ttsUsdPerCredit":0.0002,"ttsCreditsPerChar":0.5,"storageAllowanceUsd":0.001,"verifiedAt":1797776429441}'
 GOOGLE_MAPS_BASE = "https://www.google.com/maps/search/?api=1&query="
 MAPSHARE_BASE = "https://share.garmin.com"
 TRACK_LOOKBACK_HOURS = "12"

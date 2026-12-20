@@ -195,7 +195,7 @@ plans/                          # per-milestone sprint plans (none active; all a
 
 ## Workflow
 
-- **2026-11-05 — #152 implementation:** native implementation authorized under PRD D13. Call code remains disabled pending account verification, infrastructure provisioning and authorized staging/live acceptance; see `docs/call-setup.md`. Private populated guides belong only in ignored `data/private/`, never GitHub.
+- **2026-11-05 — #152 implementation:** native implementation authorized under PRD D13. Calls are on in production since #340 (Q-TSCALL-2: $1 a call, $5 a UTC day; prices dated 2026-12-20 expire after 30 days and then every call is refused) and off on staging and dev; see `docs/call-setup.md`. Private populated guides belong only in ignored `data/private/`, never GitHub.
 
 - **jared** manages the board: https://github.com/users/brockamer/projects/3 (see `docs/project-board.md`).
 - Active arc (approved 2026-11-04): Up Next is ordered #152, #301, #272, #300, #285. #152 authorizes design of a one-way real phone call that speaks supplied text using ElevenLabs; no recipient listening or transcription. Providers, costs and implementation need later sign-off. #285 designs useful outbound media and does not wait on the remaining phone probes; #303 designs incoming phone photos/voice and remains blocked by #284. No calls or feature implementation are authorized by this roadmap cleanup.

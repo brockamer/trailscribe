@@ -14,7 +14,8 @@ function productionVars(): Record<string, string> {
 
 it("production call limits and dated prices parse once calls are enabled (#340)", () => {
   const vars = productionVars();
-  expect(vars.CALL_ENABLED).toBe("false");
+  // Either value is valid (a stop PR sets "false"); the rest must parse as if on.
+  expect(["true", "false"]).toContain(vars.CALL_ENABLED);
   // The parser defaults to these, so check the committed strings too.
   expect(vars.CALL_MAX_USD).toBe("1");
   expect(vars.CALL_DAILY_MAX_USD).toBe("5");

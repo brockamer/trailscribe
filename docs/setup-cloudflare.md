@@ -431,4 +431,4 @@ add at Settings → Secrets and variables → Actions:
 
 ## Optional one-way calling
 
-Calls remain disabled in all environments. Follow [call setup](call-setup.md) for the separately authorized Durable Object/R2 provisioning, secret setup and staging acceptance gate. Keep these resources and secrets during a disabled rollback so pending calls can reconcile.
+Calls are on in production since #340 and off on staging and in development. Follow [call setup](call-setup.md) for the separately authorized Durable Object/R2 provisioning, secret setup and staging acceptance gate. Keep these resources and secrets during a disabled rollback so pending calls can reconcile.

@@ -189,7 +189,12 @@ name = "trailscribe"
 
 [env.production.vars]
 TRAILSCRIBE_ENV = "production"
-CALL_ENABLED = "false"
+# Calls on (Q-TSCALL-2, #340). Stop new calls at once, from a clean checkout of
+# main, with
+#   pnpm exec wrangler deploy --env production --var CALL_ENABLED:false
+# then set this back to "false" in a PR. The stop is not sticky: any merge to
+# main redeploys this file, so merge nothing else until that PR lands.
+CALL_ENABLED = "true"
 CALL_SENDER_NAME = "TrailScribe"
 CALL_PUBLIC_ORIGIN = "https://trailscribe.trailscribe.workers.dev"
 ELEVENLABS_MODEL_ID = "eleven_flash_v2_5"
@@ -262,8 +267,8 @@ head_sampling_rate = 1.0
 enabled = true
 invocation_logs = false
 
-# Call bindings (#340, switch-on Part 2). Calls stay off until CALL_ENABLED is
-# "true"; the bindings alone place no call. Bucket provisioned 2026-12-18 with
+# Call bindings (#340, switch-on Part 2). Calls are placed only while
+# CALL_ENABLED is "true"; the bindings alone place no call. Bucket provisioned 2026-12-18 with
 # one-day expiration and no public access, like staging.
 [[env.production.r2_buckets]]
 binding = "TS_CALL_AUDIO"

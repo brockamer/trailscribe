@@ -286,6 +286,6 @@ Pipedream and n8n-on-Proxmox were explored in earlier iterations; the code
 paths were broken (unpublished package imports, in-memory state on serverless)
 and those docs are archived at [`archive/`](archive/). Do not use them.
 
-## One-way calls (#152, disabled pending activation)
+## One-way calls (#152; on in production since #340)
 
 The `!call` ingress bypasses generic KV replay and enrichment. A deployment-scoped `CallCoordinator` Durable Object owns paid-stage claims, alarms, callback correlation, usage and result delivery. Private R2 holds measured WAV audio for Twilio; OpenRouter expands the note and ElevenLabs synthesizes it. There is no recording or conversation. See [call setup](call-setup.md) before provisioning or enabling the path.

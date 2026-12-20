@@ -199,9 +199,11 @@ ELEVENLABS_MODEL_ID = "eleven_flash_v2_5"
 CALL_MAX_USD = "1"
 CALL_DAILY_MAX_USD = "5"
 # Dated prices (docs/call-setup.md): OpenRouter list price for LLM_MODEL,
-# ElevenLabs Starter $6 / 30,000 credits at the conservative 0.5 credit/char
-# flash multiplier, R2 allowance per call. Reverify within 30 days.
-CALL_RATES_JSON = '{"llmInputPer1k":0.004,"llmOutputPer1k":0.02,"ttsUsdPerCredit":0.0002,"ttsCreditsPerChar":0.5,"storageAllowanceUsd":0.001,"verifiedAt":1797776429441}'
+# ElevenLabs Starter $6 / 30,000 credits at 1 credit/char (the worst case; flash
+# is nominally 0.5, not yet measured on this account), R2 allowance per call.
+# Twilio's machine-detection reserve ($0.0075) rechecked on the same day.
+# Reverify within 30 days, or every call is refused.
+CALL_RATES_JSON = '{"llmInputPer1k":0.004,"llmOutputPer1k":0.02,"ttsUsdPerCredit":0.0002,"ttsCreditsPerChar":1,"storageAllowanceUsd":0.001,"verifiedAt":1797776429441}'
 GOOGLE_MAPS_BASE = "https://www.google.com/maps/search/?api=1&query="
 MAPSHARE_BASE = "https://share.garmin.com"
 TRACK_LOOKBACK_HOURS = "12"

@@ -15,6 +15,9 @@ function productionVars(): Record<string, string> {
 it("production call limits and dated prices parse once calls are enabled (#340)", () => {
   const vars = productionVars();
   expect(vars.CALL_ENABLED).toBe("false");
+  // The parser defaults to these, so check the committed strings too.
+  expect(vars.CALL_MAX_USD).toBe("1");
+  expect(vars.CALL_DAILY_MAX_USD).toBe("5");
   // Stand-in secrets; only the committed vars are under test.
   const cfg = parseCallConfig({
     ...vars,

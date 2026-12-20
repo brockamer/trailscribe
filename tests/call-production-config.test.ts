@@ -12,15 +12,17 @@ function productionVars(): Record<string, string> {
   return vars;
 }
 
-it("production call limits and dated prices parse with calls enabled (#340)", () => {
+it("production call limits and dated prices parse once calls are enabled (#340)", () => {
   const vars = productionVars();
-  expect(vars.CALL_ENABLED).toBe("true");
+  // Either value is valid (a stop PR sets "false"); the rest must parse as if on.
+  expect(["true", "false"]).toContain(vars.CALL_ENABLED);
   // The parser defaults to these, so check the committed strings too.
   expect(vars.CALL_MAX_USD).toBe("1");
   expect(vars.CALL_DAILY_MAX_USD).toBe("5");
   // Stand-in secrets; only the committed vars are under test.
   const cfg = parseCallConfig({
     ...vars,
+    CALL_ENABLED: "true",
     CALL_FROM_NUMBER: "+15555550100",
     ELEVENLABS_VOICE_ID: "voice",
     TWILIO_ACCOUNT_SID: `AC${"0".repeat(32)}`,

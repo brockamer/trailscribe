@@ -189,9 +189,11 @@ name = "trailscribe"
 
 [env.production.vars]
 TRAILSCRIBE_ENV = "production"
-# Calls on (Q-TSCALL-2, #340). Stop new calls at once with
+# Calls on (Q-TSCALL-2, #340). Stop new calls at once, from a clean checkout of
+# main, with
 #   pnpm exec wrangler deploy --env production --var CALL_ENABLED:false
-# then set this back to "false" in a PR.
+# then set this back to "false" in a PR. The stop is not sticky: any merge to
+# main redeploys this file, so merge nothing else until that PR lands.
 CALL_ENABLED = "true"
 CALL_SENDER_NAME = "TrailScribe"
 CALL_PUBLIC_ORIGIN = "https://trailscribe.trailscribe.workers.dev"

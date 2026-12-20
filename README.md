@@ -190,7 +190,8 @@ Where to start:
 - **Phase 2** (extended command set + `!postimg`) — shipped 2026-04-29
 - **Phase 2.5** (UX polish: intercept policy, `!mail` short keys, bare `!post`) — in flight, milestone #6
 - **Phase 3** (storage migration: KV → Durable Objects + D1) — next infra phase, epic [#99](https://github.com/brockamer/trailscribe/issues/99)
-- **Phase 4** (`!snap`, `!call`) — telemetry-only journal posts and a PSTN voice-bridge command, milestone #7
+- **`!call`** (one-way phone message, #152) — on in production since #340
+- **Phase 4** (`!snap`) — telemetry-only journal posts, milestone #7
 
 Live state and open issues: [project board](https://github.com/users/brockamer/projects/3).
 Long-form roadmap rationale in [`docs/PRD.md`](docs/PRD.md) §9.

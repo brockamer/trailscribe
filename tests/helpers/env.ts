@@ -45,12 +45,28 @@ export function makeMemKV(): MemKV {
       assertReceiver(this);
       store.delete(key);
     },
-    async list() {
+    // Like Workers KV: prefix filter, lexicographic order, pages of `limit`
+    // (default 1000) with an opaque cursor, expired keys left out.
+    async list(opts?: { prefix?: string; limit?: number; cursor?: string }) {
       assertReceiver(this);
-      return {
-        keys: Array.from(store.keys()).map((name) => ({ name })),
-        list_complete: true,
-      };
+      const now = Date.now();
+      const names = Array.from(store.entries())
+        .filter(
+          ([name, e]) => name.startsWith(opts?.prefix ?? "") && !(e.expires && e.expires <= now),
+        )
+        .map(([name]) => name)
+        .sort();
+      const start = opts?.cursor ? Number(opts.cursor) : 0;
+      const limit = opts?.limit ?? 1000;
+      const page = names.slice(start, start + limit);
+      const done = start + limit >= names.length;
+      return done
+        ? { keys: page.map((name) => ({ name })), list_complete: true as const }
+        : {
+            keys: page.map((name) => ({ name })),
+            list_complete: false as const,
+            cursor: String(start + limit),
+          };
     },
     async getWithMetadata(key: string) {
       assertReceiver(this);

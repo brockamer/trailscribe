@@ -66,7 +66,7 @@ function openRecordTtl(rec: TrackStartRecord): number {
 const TRACK_INTERVAL_TTL_SECONDS = 60 * 60 * 24;
 /** Diagnostic history outlives the interval latch: a field test can span days. */
 const TRACK_EVENTS_TTL_SECONDS = 60 * 60 * 24 * 7;
-/** Bounded so one chatty device cannot grow the value past KV's 25 MB limit. */
+/** How many of the newest events {@link readTrackEvents} returns. */
 const TRACK_EVENTS_MAX = 25;
 
 export type { TrackStartRecord } from "./track-start-record.js";
@@ -134,7 +134,10 @@ interface TrackIntervalRecord {
 
 const trackStartKey = (imei: string): string => `track_start:${imei}`;
 const trackIntervalKey = (imei: string): string => `track_interval:${imei}`;
+/** Legacy single-list key, written before #346; read until its 7-day TTL runs out. */
 const trackEventsKey = (imei: string): string => `track_events:${imei}`;
+/** One key per event since #346: `track_event:<imei>:<13-digit ms>:<messageCode>`. */
+const trackEventPrefix = (imei: string): string => `track_event:${imei}:`;
 
 /**
  * Record an open tracking session's start timestamp (from a Garmin mc 10
@@ -572,26 +575,60 @@ export interface TrackEventSnapshot {
  *
  * A history rather than a latest-value, because a session's mc 12 arrives after
  * its mc 11 and would otherwise overwrite the very event under investigation.
+ *
+ * One key per event (#346), written blind: one KV put and no read. The single
+ * list it replaces was read, appended and written back, so events delivered
+ * together overwrote each other (a Start Track went missing in the #339 audit,
+ * four deliveries in one second). The key is the device time and message code,
+ * so a Garmin re-delivery of the same event rewrites its own key instead of
+ * adding a copy. Keys expire after {@link TRACK_EVENTS_TTL_SECONDS}.
  */
 export async function recordTrackEvent(env: Env, imei: string, event: GarminEvent): Promise<void> {
-  const prior = (await getJSON<TrackEventSnapshot[]>(env.TS_TRACKS, trackEventsKey(imei))) ?? [];
   const snapshot: TrackEventSnapshot = {
     at: Date.now(),
     messageCode: event.messageCode,
     timeStamp: event.timeStamp,
     status: { ...((event.status ?? {}) as Record<string, unknown>) },
   };
-  await putJSON(
-    env.TS_TRACKS,
-    trackEventsKey(imei),
-    [...prior, snapshot].slice(-TRACK_EVENTS_MAX),
-    { expirationTtl: TRACK_EVENTS_TTL_SECONDS },
-  );
+  await putJSON(env.TS_TRACKS, trackEventKey(imei, snapshot), snapshot, {
+    expirationTtl: TRACK_EVENTS_TTL_SECONDS,
+  });
 }
 
-/** Read the bounded tracking-event history, oldest first. Empty when none. */
+/** The per-event key: device time when it has one, else arrival time; 13 digits so keys sort by time. */
+function trackEventKey(imei: string, s: TrackEventSnapshot): string {
+  const t = typeof s.timeStamp === "number" && Number.isFinite(s.timeStamp) ? s.timeStamp : s.at;
+  const ms = String(Math.max(0, Math.trunc(t))).padStart(13, "0");
+  return `${trackEventPrefix(imei)}${ms}:${s.messageCode ?? "none"}`;
+}
+
+/** Time an event sorts by: the device's own when present, else arrival. */
+const eventTime = (s: TrackEventSnapshot): number =>
+  typeof s.timeStamp === "number" && Number.isFinite(s.timeStamp) ? s.timeStamp : s.at;
+
+/**
+ * Read the newest {@link TRACK_EVENTS_MAX} tracking events, oldest first by
+ * device time. Empty when none. Diagnostic only, never on the webhook path: it
+ * lists every key under the IMEI's prefix (KV list is eventually consistent, so
+ * an event written in the last ~60 s may be missing) and also reads the legacy
+ * pre-#346 list until it expires.
+ */
 export async function readTrackEvents(env: Env, imei: string): Promise<TrackEventSnapshot[]> {
-  return (await getJSON<TrackEventSnapshot[]>(env.TS_TRACKS, trackEventsKey(imei))) ?? [];
+  const names: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await env.TS_TRACKS.list({ prefix: trackEventPrefix(imei), cursor });
+    for (const k of page.keys) names.push(k.name);
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor !== undefined);
+  names.sort();
+  const recent = await Promise.all(
+    names.slice(-TRACK_EVENTS_MAX).map((n) => getJSON<TrackEventSnapshot>(env.TS_TRACKS, n)),
+  );
+  const legacy = (await getJSON<TrackEventSnapshot[]>(env.TS_TRACKS, trackEventsKey(imei))) ?? [];
+  return [...legacy, ...recent.filter((e): e is TrackEventSnapshot => e !== null)]
+    .sort((a, b) => eventTime(a) - eventTime(b))
+    .slice(-TRACK_EVENTS_MAX);
 }
 
 /** Read the device's last-known tracking interval, or null. */

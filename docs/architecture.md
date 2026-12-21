@@ -118,13 +118,13 @@ handlers; MapShare page URLs come from `MAPSHARE_BASE` + `MAPSHARE_KEY`.
 
 ## KV namespaces
 
-| Binding          | Holds                                                                                                                        |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `TS_IDEMPOTENCY` | `idem:<key>` message record with per-op checkpoints (48 h); `job:<key>` job record for provider-callback completion (48 h)   |
-| `TS_LEDGER`      | `ledger:<YYYY-MM>` and `ledger:<YYYY-MM-DD>` usage rollups                                                                   |
-| `TS_CONTEXT`     | `ctx:<imei>` rolling window (30 d); `fieldlog:<imei>` journal entries                                                        |
-| `TS_CACHE`       | `geo:<lat>:<lon>` place names (24 h); Open-Meteo weather (1 h); `replicate:webhook-secret` Replicate signing secret (no TTL) |
-| `TS_TRACKS`      | Mode B session state: `track_start:`, `track_last_stop:`, `track_notes:`, `track_interval:`, `track_events:`, `track:` keys  |
+| Binding          | Holds                                                                                                                                                                                                         |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TS_IDEMPOTENCY` | `idem:<key>` message record with per-op checkpoints (48 h); `job:<key>` job record for provider-callback completion (48 h)                                                                                    |
+| `TS_LEDGER`      | `ledger:<YYYY-MM>` and `ledger:<YYYY-MM-DD>` usage rollups                                                                                                                                                    |
+| `TS_CONTEXT`     | `ctx:<imei>` rolling window (30 d); `fieldlog:<imei>` journal entries                                                                                                                                         |
+| `TS_CACHE`       | `geo:<lat>:<lon>` place names (24 h); Open-Meteo weather (1 h); `replicate:webhook-secret` Replicate signing secret (no TTL)                                                                                  |
+| `TS_TRACKS`      | Mode B session state: `track_start:`, `track_last_stop:`, `track_notes:`, `track_interval:`, `track_event:` (one key per event since #346; the old `track_events:` list expires within 7 days), `track:` keys |
 
 ## Tracking sessions (Mode B)
 

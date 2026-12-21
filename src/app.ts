@@ -1,6 +1,7 @@
 import { registerCallRoutes } from "./call-routes.js";
 import { admitCall } from "./core/call/client.js";
 import { CallAdmissionRejected } from "./core/call/errors.js";
+import { constantTimeEqual } from "./core/call/policy.js";
 import { Hono } from "hono";
 import type { Env, EnvProblem } from "./env.js";
 import {
@@ -206,7 +207,10 @@ export function makeApp() {
   app.post("/garmin/ipc", async (c) => {
     const auth = c.req.header("x-outbound-auth-token");
     const expected = c.env.GARMIN_INBOUND_TOKEN;
-    if (!auth || auth !== expected) {
+    // Constant-time compare (#356). `!expected` is belt and braces: an unset
+    // secret encodes to empty bytes, which only an empty header could match,
+    // and `!auth` already rejects that.
+    if (!auth || !expected || !(await constantTimeEqual(auth, expected))) {
       log({ event: "auth_fail", level: "warn", path: "/garmin/ipc" });
       return c.text("ok", 200);
     }

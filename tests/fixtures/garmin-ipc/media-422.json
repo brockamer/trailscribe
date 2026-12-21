@@ -1,0 +1,7 @@
+{
+  "Code": 17,
+  "Message": "The message payload is invalid",
+  "Description": "The media is empty and should not be.",
+  "URL": "https://ipcinbound.inreachapp.com/api/Messaging/Media",
+  "IMEI": null
+}

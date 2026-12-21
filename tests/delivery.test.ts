@@ -3,6 +3,7 @@ import { deliver } from "../src/adapters/outbound/deliver.js";
 import { deliverCommandResult } from "../src/core/delivery.js";
 import { readRecord, writeRecord } from "../src/core/idempotency.js";
 import { sendReply } from "../src/adapters/outbound/garmin-ipc-inbound.js";
+import { sendMedia } from "../src/adapters/outbound/garmin-ipc-media.js";
 import { makeTestEnv } from "./helpers/env.js";
 import type { Env } from "../src/env.js";
 
@@ -10,7 +11,11 @@ vi.mock("../src/adapters/outbound/garmin-ipc-inbound.js", async (orig) => ({
   ...(await orig<typeof import("../src/adapters/outbound/garmin-ipc-inbound.js")>()),
   sendReply: vi.fn().mockResolvedValue({ count: 1 }),
 }));
+vi.mock("../src/adapters/outbound/garmin-ipc-media.js", () => ({
+  sendMedia: vi.fn().mockResolvedValue({ count: 1, mediaId: "m" }),
+}));
 const sendReplyMock = vi.mocked(sendReply);
+const sendMediaMock = vi.mocked(sendMedia);
 
 let env: Env;
 beforeEach(() => {
@@ -34,14 +39,11 @@ describe("deliver — media seam (#268)", () => {
     expect(sendReplyMock).toHaveBeenCalledWith("123456789012345", ["hello"], env, { key: "k1" });
   });
 
-  test("media is not implemented yet and says so", async () => {
-    await expect(
-      deliver(
-        "123456789012345",
-        { pages: [], media: { mimeType: "image/avif", bytes: new ArrayBuffer(1) } },
-        env,
-      ),
-    ).rejects.toThrow(/not implemented \(#285\)/);
+  test("media goes to sendMedia, not sendReply", async () => {
+    const media = { mimeType: "image/avif" as const, data: new ArrayBuffer(1), caption: "c" };
+    const r = await deliver("123456789012345", { pages: ["ignored"], media }, env, { key: "k2" });
+    expect(r).toEqual({ count: 1, mediaId: "m" });
+    expect(sendMediaMock).toHaveBeenCalledWith("123456789012345", media, env, { key: "k2" });
     expect(sendReplyMock).not.toHaveBeenCalled();
   });
 });

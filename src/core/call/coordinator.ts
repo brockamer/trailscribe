@@ -244,6 +244,10 @@ export class CallCoordinator {
             error: e instanceof Error ? e.message.slice(0, 120) : "unknown",
           }),
         );
+        // Not finish() for a terminal record (#373): it changes nothing there, but
+        // it re-arms the alarm at now + 1 s, which would defeat nextWake's backoff,
+        // and a storage reject inside it would end alarm() before the next alarm.
+        if (record.stage === "terminal") continue;
         const { outcome, reason } = classifyStepError(e, record.step);
         const failedStep =
           record.step === "monitor" || record.step === "done" ? "dial" : record.step;
@@ -253,7 +257,21 @@ export class CallCoordinator {
     const remaining = (await this.state.storage.list<CallRecord>({ prefix: "call:" })).values();
     let wake = Infinity;
     for (const r of remaining) {
-      await this.account(r);
+      // A throw here must not reject alarm() before the next alarm is set: the
+      // runtime gives up on a rejected alarm and strands the record (#373).
+      // account() is idempotent, so the next wake retries it.
+      try {
+        await this.account(r);
+      } catch (e) {
+        console.log(
+          JSON.stringify({
+            event: "call_account_failed",
+            level: "error",
+            key: r.key,
+            error: e instanceof Error ? e.message.slice(0, 120) : "unknown",
+          }),
+        );
+      }
       wake = Math.min(wake, nextWake(r, Date.now()));
     }
     // Earliest real duty, never sooner than 1 s from now (bounds a past-due duty to one run a second).

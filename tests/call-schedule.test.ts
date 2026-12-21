@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { nextWake } from "../src/core/call/schedule.js";
+import { nextWake, RETRY_MAX_MS } from "../src/core/call/schedule.js";
 import type { CallRecord } from "../src/core/call/types.js";
 const DAY = 86400000;
 const now = 1_000_000_000_000;
@@ -31,8 +31,34 @@ describe("nextWake", () => {
     const r = rec({ stage: "dial_submitted", claimed: true, deadline: now + 30000 });
     expect(nextWake(r, now)).toBe(now + 30000);
   });
-  it("terminal, unreported with imei wakes now", () => {
-    expect(nextWake(rec({ imei: "123456789012345", reported: false }), now)).toBe(now);
+  it("terminal, unreported with imei wakes now when it has just finished", () => {
+    expect(nextWake(rec({ imei: "123456789012345", reported: false, terminalAt: now }), now)).toBe(
+      now,
+    );
+  });
+  it("an unsent result backs off by as long as it has been overdue (#373)", () => {
+    const unsent = (ageMs: number) =>
+      nextWake(rec({ imei: "123456789012345", reported: false, terminalAt: now - ageMs }), now);
+    expect(unsent(1000)).toBe(now + 1000);
+    expect(unsent(4000)).toBe(now + 4000);
+    expect(unsent(60000)).toBe(now + 60000);
+    // Capped at 10 min, however long it has been failing.
+    expect(unsent(3 * 3600000)).toBe(now + RETRY_MAX_MS);
+  });
+  it("an unsent result without terminalAt measures from receivedAt (#373)", () => {
+    const r = rec({ imei: "123456789012345", reported: false, receivedAt: now - 5000 });
+    expect(nextWake(r, now)).toBe(now + 5000);
+  });
+  it("the backoff never delays the 24 h erasure (#373)", () => {
+    // Overdue 10 min, but the erasure is due in 1 min: the erasure wins.
+    const r = rec({
+      imei: "123456789012345",
+      reported: false,
+      receivedAt: now - DAY + 60000,
+      terminalAt: now - 600000,
+      audioKey: undefined,
+    });
+    expect(nextWake(r, now)).toBe(now + 60000);
   });
   it("audio still present backs off 10 min", () => {
     expect(nextWake(rec({ audioKey: "call/x.wav" }), now)).toBe(now + 600000);
@@ -41,9 +67,20 @@ describe("nextWake", () => {
     const r = rec({ imei: "123456789012345" });
     expect(nextWake(r, now)).toBe(r.receivedAt + DAY);
   });
-  it("price check due wakes at max(priceCheckAt, now)", () => {
+  it("price check wakes at priceCheckAt, or backs off once past due", () => {
     expect(nextWake(rec({ sid: "CA1", priceCheckAt: now + 5000 }), now)).toBe(now + 5000);
-    expect(nextWake(rec({ sid: "CA1", priceCheckAt: now - 5000 }), now)).toBe(now);
+    // Past due: it ran and failed to move priceCheckAt, so it backs off (#373).
+    expect(nextWake(rec({ sid: "CA1", priceCheckAt: now - 5000 }), now)).toBe(now + 5000);
+  });
+  it("a dialled call whose price check cannot advance backs off, not 1 s (#373)", () => {
+    const r = rec({ imei: "123456789012345", reported: false, sid: "CA1", terminalAt: now - 4000 });
+    expect(nextWake(r, now)).toBe(now + 4000);
+  });
+  it("a past-due erasure retries with backoff; an on-time one runs at once (#373)", () => {
+    const erase = (receivedAt: number) => rec({ imei: "123456789012345", receivedAt });
+    expect(nextWake(erase(now - DAY), now)).toBe(now);
+    expect(nextWake(erase(now - DAY - 4000), now)).toBe(now + 4000);
+    expect(nextWake(erase(now - 2 * DAY), now)).toBe(now + RETRY_MAX_MS);
   });
   it("price check is not due once priced, exhausted or past 24h", () => {
     const week = rec().receivedAt + 7 * DAY;

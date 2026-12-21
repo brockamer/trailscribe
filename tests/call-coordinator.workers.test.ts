@@ -1404,3 +1404,65 @@ it("control: a working ledger read puts the cost suffix on the call result (#357
   expect(String((sent!.pages_text as string[]).join(""))).toMatch(/ · ~\$\d+\.\d\d/);
   expect(lines.some((l) => l.event === "cost_suffix_unavailable")).toBe(false);
 });
+/**
+ * #373 — a result step that keeps failing must back off, not wake once a
+ * second, and the closing accounting pass must never reject alarm() (a rejected
+ * alarm is retried a few times and then dropped, stranding the record). The
+ * fault is a storage write that keeps failing (`change`), so the backoff is
+ * shown not to depend on any write succeeding.
+ */
+function failing(instance: unknown, method: "change" | "account") {
+  (instance as Record<string, unknown>)[method] = async () => {
+    throw new Error("storage write failed");
+  };
+}
+it("a result step whose writes keep failing backs off and reports once the fault clears (#373)", async () => {
+  const unsent = (ageMs: number) => ({
+    ...settled({ imei: "123456789012345", reported: false }),
+    // A dialled call: its unpriced telephony is a second duty that the failing
+    // write cannot advance (Fable, PR #376).
+    sid: "CA" + "1".repeat(32),
+    outcome: "busy" as const,
+    receivedAt: Date.now() - ageMs - 60000,
+    terminalAt: Date.now() - ageMs,
+  });
+  const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    // Overdue 4 s: the next try is about 4 s out, not 1 s.
+    const s1 = stub();
+    await seed(s1, unsent(4000));
+    const a = await runAlarm(s1, async (i) => failing(i, "change"));
+    expect(a.alarm).not.toBeNull();
+    expect(a.alarm!).toBeGreaterThanOrEqual(a.start + 3900);
+    expect(a.alarm!).toBeLessThan(a.start + 5000);
+    expect((await read(s1))?.reported).toBeFalsy();
+    // Overdue 1 h: capped at 10 min.
+    const s2 = stub();
+    await seed(s2, unsent(3600000));
+    const b = await runAlarm(s2, async (i) => failing(i, "change"));
+    expect(b.alarm!).toBeGreaterThanOrEqual(b.start + 599000);
+    expect(b.alarm!).toBeLessThanOrEqual(b.start + 600000 + 1000);
+    // Fault cleared (drop the patch; the prototype's change is the real one).
+    await runAlarm(s2, async (i) => {
+      delete (i as Record<string, unknown>).change;
+    });
+    expect((await read(s2))?.reported).toBe(true);
+  } finally {
+    spy.mockRestore();
+  }
+});
+it("a failing closing accounting pass does not reject alarm() or drop the next alarm (#373)", async () => {
+  const s = stub();
+  await seed(s, settled({ receivedAt: Date.now() - 1000 }));
+  const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    const { alarm } = await runAlarm(s, async (i) => failing(i, "account"));
+    expect(alarm).not.toBeNull();
+    const events = spy.mock.calls.map(
+      (c) => (JSON.parse(String(c[0])) as { event?: string }).event,
+    );
+    expect(events).toContain("call_account_failed");
+  } finally {
+    spy.mockRestore();
+  }
+});

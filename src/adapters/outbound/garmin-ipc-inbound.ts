@@ -1,13 +1,7 @@
 import type { Env } from "../../env.js";
 import { ipcInboundDryRun } from "../../env.js";
 import { log } from "../logging/worker-logs.js";
-
-/**
- * Guard on each message sent. The API limit has been 1600 since IPC Inbound
- * v3.1.2 (160 in v3.1.1); 160 stays until the device probe (#284) shows how
- * a longer message renders on the device (#282). Keep in step with `SMS_MAX`.
- */
-const MAX_MESSAGE_CHARS = 160;
+import { MESSAGE_MAX_BYTES, utf8Bytes } from "../../core/reply.js";
 const RETRY_DELAYS_MS = [1000, 4000, 16000] as const;
 
 /**
@@ -69,7 +63,10 @@ interface IpcErrorBody {
  *
  * One HTTP request per message in the input array (Garmin's API supports
  * batching but per-message requests give simpler delivery IDs and per-message
- * retry semantics). Each message must be ≤160 chars (Iridium hard cap).
+ * retry semantics). Each message must be ≤1600 UTF-8 bytes, the API limit
+ * (#285): Garmin cuts a longer one silently and still answers 200, so this
+ * guard is the only place an overrun can be caught. Paging to 160 characters
+ * is the builders' job (`buildReply`, PRD §8 D16), not this adapter's.
  *
  * Retry policy: 5xx, 429, and network errors retry at 1s/4s/16s delays
  * (initial attempt + up to 3 retries = 4 total per message). 401/403/422
@@ -88,10 +85,11 @@ export async function sendReply(
     });
   }
   for (const m of messages) {
-    if (m.length > MAX_MESSAGE_CHARS) {
+    const bytes = utf8Bytes(m);
+    if (bytes > MESSAGE_MAX_BYTES) {
       throw new IpcInboundError({
         status: 0,
-        message: `Message length ${m.length} exceeds 160-char Iridium cap (caller bug — page-split before calling sendReply)`,
+        message: `Message of ${bytes} UTF-8 bytes exceeds the ${MESSAGE_MAX_BYTES}-byte IPC Inbound limit (caller bug — build replies with buildReply)`,
       });
     }
   }
@@ -110,6 +108,7 @@ export async function sendReply(
       sender: env.IPC_INBOUND_SENDER,
       message_pages: messages.length,
       total_chars: totalChars,
+      total_bytes: messages.reduce((n, m) => n + utf8Bytes(m), 0),
       // Full text, not a preview: a journal URL alone is up to 117 chars (#249).
       pages_text: messages,
     });

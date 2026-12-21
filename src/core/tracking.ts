@@ -1560,8 +1560,9 @@ const STORE_ERROR_PREFIX = "Track posted, save failed: ";
 const FETCH_ERROR_PREFIX = "Track failed, MapShare: ";
 
 /**
- * Build the visible error SMS for a publish failure. `sendReply` hard-throws
- * above 160 chars (the Iridium cap), so the underlying error message is
+ * Build the visible error SMS for a publish failure. Track replies keep the
+ * 160-char paged contract (`SMS_MAX`; `sendReply` itself allows 1600 bytes
+ * since #336), so the underlying error message is
  * truncated to whatever room is left after the fixed prefix and the optional
  * `(interval: Xh)` tag — computed exactly, not guessed, so this can never
  * push the interval-hint call over the limit.

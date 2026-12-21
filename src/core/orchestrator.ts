@@ -71,7 +71,7 @@ export async function orchestrate(
       });
       return { body: "pong" };
     case "help":
-      return { body: helpText() };
+      return { body: helpText(), long: true };
     case "cost": {
       const totals = await combinedMonthlyTotals(ctx.env);
       const callLine = totals.calls.requests
@@ -109,16 +109,31 @@ export async function orchestrate(
 }
 
 /**
- * Help reply content. Kept ≤320 chars to respect the two-SMS reply budget.
+ * Help reply content: every command with a short usage hint, in the wording
+ * of the field quick reference (`docs/quick-reference/quick-reference.html`).
+ * Sent as one long reply (PRD §8 D16); 776 bytes, well under 1600.
+ * Keep it in step with the quick reference when a command is added.
  */
 function helpText(): string {
   return [
-    "!ping — status",
-    "!post [note] — blog",
-    "!mail t:_ [s:_] [b:_]",
-    "!todo <task>",
-    "!cost — usage",
-    "!help",
+    "TrailScribe commands. [ ] optional, < > you supply.",
+    "!post [note] - publish a journal post",
+    "!postimg [caption] - post with an AI image",
+    "!note <text> - add a note to the track post",
+    "!mail to:<address> [subj:<subject>] [body:<text>] - send an email",
+    "!share to:<address|alias> <note> - email your note, place, weather, map",
+    "!blast <note> - email the all group",
+    "!call <US number> <note> - a voice reads your note in a call",
+    "!drop <note> - private log entry",
+    "!brief [Nd] - summary of your log, 1 day or N days",
+    "!todo <task> - add a Todoist task",
+    "!where - place name and map link",
+    "!weather - weather at your position",
+    "!ai <question> - answer a question",
+    "!camp <question> - camps, water, terrain (can be old)",
+    "!ping - check that TrailScribe works",
+    "!cost - this month's use and cost",
+    "!help - this list",
   ].join("\n");
 }
 

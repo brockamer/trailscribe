@@ -87,7 +87,8 @@ export interface GarminEnvelope {
  * The orchestrator's reply shape. `body` must be ≤320 chars total
  * (two SMS; paged into 160-char chunks at the IPC Inbound boundary). With
  * `journalUrl` or `links` set, the links take a page of their own and `body`
- * gets ≤155.
+ * gets ≤155. With `long` set, the reply is one message of ≤1600 UTF-8 bytes
+ * instead (PRD §8 D16).
  */
 export interface CommandResult {
   body: string;
@@ -95,6 +96,11 @@ export interface CommandResult {
   journalUrl?: string;
   /** Other links, e.g. `!where` map links; `buildReply` keeps each whole (#261). */
   links?: string[];
+  /**
+   * Send as one message of up to 1600 UTF-8 bytes, no paging (PRD §8 D16).
+   * Only `!ai`, `!brief`, `!camp` and `!help` set it.
+   */
+  long?: true;
 }
 
 /** Returned by a command that finishes later, from a provider callback (#268). */

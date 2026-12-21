@@ -130,11 +130,11 @@ webhook side — the device-side share is redundant.
 
 ### Critical constraints (from Inbound spec)
 
-- **Message body: TrailScribe sends at most 160 characters** per message and
-  pages longer replies into two messages with `(1/2)` / `(2/2)` prefixes.
-  Inbound v3.1.1 set 160 as the API maximum (422 `InvalidMessageError` on
-  overage); v3.1.2 raised it to 1600. How the device renders a longer message
-  is not yet known — #284 probes it — so the code keeps 160.
+- **Message body: at most 1600 UTF-8 bytes per message** (Inbound v3.1.2;
+  v3.1.1 allowed 160). Garmin cuts a longer message silently and still answers
+  200 (#285), so `sendReply` refuses one. Most replies are paged at 160
+  characters into two messages with `(1/2)` / `(2/2)` markers; `!ai`, `!brief`,
+  `!camp` and `!help` send one message of up to 1600 bytes (PRD §8 D16, #336).
 - **Timestamp:** `"/Date(<ms-since-epoch>)/"` format; cannot be in the
   future; cannot be before 2011-01-01. V2 also accepts ISO 8601 UTC — first
   documented in v3.1.4, since v3.1.1 did not describe the V2 date formats.

@@ -564,7 +564,7 @@ export interface TrackEventSnapshot {
 }
 
 /**
- * Append a tracking event's full status block to a bounded per-IMEI history.
+ * Record a tracking event's full status block in the per-IMEI history (one KV key per event, 7-day TTL).
  *
  * Exists because `recordTrackInterval` keeps a single number and throws the rest
  * away. The 2026-09-12 walking field test could not be explained as a result:
@@ -581,7 +581,9 @@ export interface TrackEventSnapshot {
  * together overwrote each other (a Start Track went missing in the #339 audit,
  * four deliveries in one second). The key is the device time and message code,
  * so a Garmin re-delivery of the same event rewrites its own key instead of
- * adding a copy. Keys expire after {@link TRACK_EVENTS_TTL_SECONDS}.
+ * adding a copy; accepted cost: the history then shows the last arrival's `at`
+ * only (Workers Logs keep every delivery), and no read is added to keep both.
+ * Keys expire after {@link TRACK_EVENTS_TTL_SECONDS}; that TTL is their only bound.
  */
 export async function recordTrackEvent(env: Env, imei: string, event: GarminEvent): Promise<void> {
   const snapshot: TrackEventSnapshot = {
@@ -608,7 +610,8 @@ const eventTime = (s: TrackEventSnapshot): number =>
 
 /**
  * Read the newest {@link TRACK_EVENTS_MAX} tracking events, oldest first by
- * device time. Empty when none. Diagnostic only, never on the webhook path: it
+ * device time ("newest" is by device time, not arrival: a late delivery after a
+ * coverage gap can fall outside the 25). Empty when none. Diagnostic only, never on the webhook path: it
  * lists every key under the IMEI's prefix (KV list is eventually consistent, so
  * an event written in the last ~60 s may be missing) and also reads the legacy
  * pre-#346 list until it expires.

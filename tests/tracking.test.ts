@@ -171,6 +171,8 @@ describe("track_interval KV helpers (#201)", () => {
     expect(get).not.toHaveBeenCalled();
     expect(put).toHaveBeenCalledTimes(1);
     expect(put.mock.calls[0][0]).toBe("track_event:300052030374220:1789214580000:11");
+    // The TTL is the only bound on these keys.
+    expect(put.mock.calls[0][2]).toEqual({ expirationTtl: 7 * 24 * 3600 });
   });
 
   test("a re-delivery of the same event rewrites its key, not a copy (#346)", async () => {

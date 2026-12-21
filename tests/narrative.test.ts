@@ -348,6 +348,7 @@ describe("generateTrackNarrative — imperial units in LLM input (#195)", () => 
         startedAt: Date.parse("2026-05-02T15:51:30Z"),
         closedAt: Date.parse("2026-05-02T16:24:30Z"),
         durationSeconds: 1980,
+        movingSeconds: 1980,
         distanceKm: 10,
         pace: { avgKmh: 16, p50Kmh: 15, p95Kmh: 20 },
         elevation: { gainM: 100, lossM: 80, minM: 0, maxM: 100 },
@@ -388,6 +389,7 @@ describe("generateTrackNarrative — under-sampled tracks (#230)", () => {
     startedAt: Date.parse("2026-09-12T12:01:00Z"),
     closedAt: Date.parse("2026-09-12T12:16:00Z"),
     durationSeconds: 900,
+    movingSeconds: 900,
     distanceKm: 0.0566,
     pace: { avgKmh: 2, p50Kmh: 3, p95Kmh: 3 },
     elevation: { gainM: 0, lossM: 0, minM: 10, maxM: 10 },
@@ -597,6 +599,7 @@ describe("reasoning-model token caps (#263)", () => {
     startedAt: Date.parse("2026-05-02T15:51:30Z"),
     closedAt: Date.parse("2026-05-02T16:24:30Z"),
     durationSeconds: 1980,
+    movingSeconds: 1980,
     distanceKm: 3,
     pace: { avgKmh: 4.5, p50Kmh: 4.2, p95Kmh: 12 },
     elevation: { gainM: 33, lossM: 33, minM: 0, maxM: 35 },
@@ -724,6 +727,7 @@ describe("generateTrackNarrative — operator notes (#300)", () => {
     startedAt: Date.parse("2026-05-02T15:51:30Z"),
     closedAt: Date.parse("2026-05-02T16:24:30Z"),
     durationSeconds: 1980,
+    movingSeconds: 1980,
     distanceKm: 10,
     pace: { avgKmh: 16, p50Kmh: 15, p95Kmh: 20 },
     elevation: { gainM: 100, lossM: 80, minM: 0, maxM: 100 },
@@ -762,6 +766,18 @@ describe("generateTrackNarrative — operator notes (#300)", () => {
       expect(user).toBe(TODAY_TRACK_USER);
     },
   );
+
+  test("parked time: the prompt carries the moving time and names the parked minutes (#344)", async () => {
+    const { user } = await trackPrompts({
+      metrics: { ...metrics, durationSeconds: 1980 + 8 * 3600, movingSeconds: 1980 },
+    });
+    expect(user).toBe(
+      TODAY_TRACK_USER.replace(
+        "- Duration: 33 minutes",
+        "- Moving time: 33 minutes (excludes 480 minutes parked with the tracker on; that is not part of the trip)",
+      ),
+    );
+  });
 
   test("notes and post titles: appended blocks + WITH_NOTES system prompt", async () => {
     const { sys, user } = await trackPrompts({

@@ -1414,7 +1414,8 @@ function formatTrackReply(
     ? ` (sparse fixes${interval ? `, interval ${formatInterval(interval.intervalSec)}` : ""})`
     : "";
   const gainFt = Math.round(mToFt(metrics.elevation.gainM));
-  const minutes = Math.round(metrics.durationSeconds / 60);
+  // Moving time (#344): a device left tracking in a parked car is not on a trip.
+  const minutes = Math.round(metrics.movingSeconds / 60);
   const duration = minutes >= 60 ? `${Math.floor(minutes / 60)}h${minutes % 60}m` : `${minutes}min`;
   return `Track posted: ${mi}mi${note}, ${gainFt}ft gain, ${duration}`;
 }

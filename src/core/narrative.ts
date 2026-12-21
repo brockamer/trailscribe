@@ -425,7 +425,15 @@ function buildTrackPrompt(input: TrackNarrativeInput): string {
   } else {
     lines.push(`- Distance: ${kmToMi(m.distanceKm).toFixed(2)} mi`);
   }
-  lines.push(`- Duration: ${(m.durationSeconds / 60).toFixed(0)} minutes`);
+  // Parked time is not trip time (#344): show the moving time, and name what was left out.
+  const parkedMinutes = Math.round((m.durationSeconds - m.movingSeconds) / 60);
+  if (parkedMinutes > 0) {
+    lines.push(
+      `- Moving time: ${(m.movingSeconds / 60).toFixed(0)} minutes (excludes ${parkedMinutes} minutes parked with the tracker on; that is not part of the trip)`,
+    );
+  } else {
+    lines.push(`- Duration: ${(m.movingSeconds / 60).toFixed(0)} minutes`);
+  }
   lines.push(`- Elevation gain: ${mToFt(m.elevation.gainM).toFixed(0)} ft`);
   lines.push(`- Activity: ${m.activityHint}, route shape: ${m.routeShape}`);
   lines.push(

@@ -17,6 +17,8 @@ import {
   samplingAssessment,
   UNDERSAMPLED_SPEED_RATIO,
   UNDERSAMPLED_MIN_GAP_S,
+  movingSeconds,
+  PARKED_GAP_S,
 } from "../src/core/track-metrics.js";
 import { parsePings } from "../src/adapters/location/mapshare.js";
 import type { KmlPing } from "../src/adapters/location/mapshare.js";
@@ -400,5 +402,64 @@ describe("activityHint minimum moving pings (#222)", () => {
 
   test("MIN_MOVING_PINGS moving pings name a band", () => {
     expect(activityHint(spreadPings([0, 7, 7, 0, 0, 0]))).toBe("hike");
+  });
+});
+
+const PARKED_TAIL_KML = readFileSync(
+  resolve(__dirname, "fixtures/mapshare/pch-2026-05-02-parked-tail.kml"),
+  "utf8",
+);
+
+/** A fix at `sec` seconds, `northKm` km north of a fixed origin, reporting `kmh`. */
+function fix(sec: number, northKm: number, kmh: number): KmlPing {
+  return {
+    t: sec * 1000,
+    lat: 34.0 + northKm / 111.195,
+    lon: -118.0,
+    alt: 0,
+    velocityKmh: kmh,
+    courseDeg: 0,
+    validFix: true,
+  };
+}
+
+describe("movingSeconds (#344)", () => {
+  test("a recorded drive with a parked tail reports only the drive as moving time", () => {
+    const drive = computeMetrics(parsePings(FIXTURE_KML));
+    const parked = computeMetrics(parsePings(PARKED_TAIL_KML));
+    expect(parked.pingCount).toBe(drive.pingCount + 2);
+    expect(parked.durationSeconds).toBe(drive.durationSeconds + 8 * 3600);
+    expect(parked.movingSeconds).toBe(drive.durationSeconds);
+    // Distance is the same drive: the parked fixes add a few metres of jitter.
+    expect(parked.distanceKm - drive.distanceKm).toBeLessThan(0.02);
+  });
+
+  test("a drive with no parked gap has moving time equal to its duration", () => {
+    const m = computeMetrics(parsePings(FIXTURE_KML));
+    expect(m.movingSeconds).toBe(m.durationSeconds);
+  });
+
+  test("a parked head is excluded too", () => {
+    const pings = [fix(0, 0, 0), fix(4 * 3600, 0.01, 0), fix(4 * 3600 + 600, 3, 20)];
+    expect(movingSeconds(pings)).toBe(600);
+  });
+
+  test("a short stop under the parked-gap floor still counts", () => {
+    const gap = PARKED_GAP_S - 60;
+    expect(movingSeconds([fix(0, 0, 0), fix(gap, 0, 0)])).toBe(gap);
+  });
+
+  test("a long gap that covers ground counts, as thinned or sparse fixes do", () => {
+    // Ends at rest: the drive arrived between fixes, so only the distance says it moved.
+    expect(movingSeconds([fix(0, 0, 5), fix(3600, 4, 0)])).toBe(3600);
+  });
+
+  test("a long gap that ends moving counts, as an unrecorded loop does", () => {
+    expect(movingSeconds([fix(0, 0, 5), fix(3600, 0.1, 5)])).toBe(3600);
+  });
+
+  test("fewer than two fixes have no moving time", () => {
+    expect(movingSeconds([])).toBe(0);
+    expect(movingSeconds([fix(0, 0, 0)])).toBe(0);
   });
 });

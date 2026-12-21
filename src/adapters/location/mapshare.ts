@@ -141,3 +141,227 @@ export async function fetchMapShareKml(
   }
   return res.text();
 }
+
+/** Most fixes a collected track keeps; beyond this the collector thins by stride doubling. */
+export const TRACK_MAX_POINTS = 2000;
+
+/** The routine event text; any other `Event` value is a device event worth keeping. */
+const ROUTINE_EVENT = "Tracking message received.";
+
+/** Result of an incremental MapShare scan. */
+export interface CollectedTrack {
+  /** Kept fixes, de-duplicated by time and sorted oldest-first. */
+  pings: KmlPing[];
+  /** Device events `[t, text]`, sorted oldest-first, capped. */
+  events: [number, string][];
+  /** In-window fixes with a valid time that the feed carried (before thinning). */
+  seen: number;
+  /** Number of fixes in `pings`. */
+  kept: number;
+  /** Total UTF-16 units pushed (not raw bytes; the caller counts bytes). */
+  bytes: number;
+}
+
+/** Incremental collector: feed decoded text chunks, then call `finish()`. */
+export interface PingCollector {
+  push(textChunk: string): void;
+  finish(): CollectedTrack;
+}
+
+/** Value of `<Data name="name"><value>…</value></Data>` (trimmed), or null; same rules as the regex reader. */
+function fieldValue(block: string, name: string): string | null {
+  const open = `<Data name="${name}">`;
+  let from = 0;
+  for (;;) {
+    const s = block.indexOf(open, from);
+    if (s < 0) return null;
+    let i = s + open.length;
+    while (i < block.length && /\s/.test(block[i])) i++;
+    if (block.startsWith("<value>", i)) {
+      const vStart = i + 7;
+      let vEnd = block.indexOf("</value>", vStart);
+      while (vEnd >= 0) {
+        let j = vEnd + 8;
+        while (j < block.length && /\s/.test(block[j])) j++;
+        if (block.startsWith("</Data>", j)) return block.slice(vStart, vEnd).trim();
+        vEnd = block.indexOf("</value>", vEnd + 1);
+      }
+    }
+    from = s + open.length;
+  }
+}
+
+function numberValue(block: string, name: string): number | null {
+  const raw = fieldValue(block, name);
+  if (raw === null) return null;
+  const m = /^(-?\d+(?:\.\d+)?)/.exec(raw);
+  if (!m) return null;
+  const n = Number.parseFloat(m[1]);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Time of a placemark's first usable `<TimeStamp><when>`, or null; tries later TimeStamps like the regex does. */
+function placemarkTime(block: string): number | null {
+  let from = 0;
+  for (;;) {
+    const ts = block.indexOf("<TimeStamp>", from);
+    if (ts < 0) return null;
+    from = ts + 11;
+    let i = from;
+    while (i < block.length && /\s/.test(block[i])) i++;
+    if (!block.startsWith("<when>", i)) continue;
+    const end = block.indexOf("<", i + 6);
+    if (end < 0 || !block.startsWith("</when>", end)) continue;
+    const raw = block.slice(i + 6, end);
+    if (raw.length === 0) continue;
+    const t = Date.parse(raw);
+    if (!Number.isFinite(t)) return null;
+    return t;
+  }
+}
+
+/** Fully parse one placemark into a ping; null when latitude or longitude is missing. */
+function parsePlacemark(block: string, t: number): KmlPing | null {
+  const lat = numberValue(block, "Latitude");
+  const lon = numberValue(block, "Longitude");
+  if (lat === null || lon === null) return null;
+  return {
+    t,
+    lat,
+    lon,
+    alt: numberValue(block, "Elevation") ?? 0,
+    velocityKmh: numberValue(block, "Velocity") ?? 0,
+    courseDeg: numberValue(block, "Course") ?? 0,
+    validFix: fieldValue(block, "Valid GPS Fix") === "True",
+  };
+}
+
+/**
+ * Create an incremental, bounded-memory collector over a MapShare KML feed.
+ *
+ * Chunks may split a placemark anywhere; only the unfinished tail is buffered. Fixes outside
+ * `[startedAtMs, closedAtMs]` (inclusive) are dropped. Up to `maxPoints` fixes are kept; past that
+ * every other kept fix is dropped and the stride doubles, so later placemarks are only located, not
+ * field-parsed, except that device events (non-empty, not routine) are always recorded (the first
+ * `maxEvents` in arrival order) and the latest in-window fix with coordinates is always kept. The
+ * result never exceeds `maxPoints`. Within the cap the result equals `parsePings` after de-dup by t.
+ * `bytes` counts UTF-16 units pushed, not raw bytes; the caller counts raw bytes.
+ */
+export function createPingCollector(opts: {
+  startedAtMs: number;
+  closedAtMs: number;
+  maxPoints?: number;
+  maxEvents?: number;
+}): PingCollector {
+  const maxPoints = opts.maxPoints ?? TRACK_MAX_POINTS;
+  const maxEvents = opts.maxEvents ?? 200;
+  let buffer = "";
+  let open = false; // buffer starts at an unfinished "<Placemark>"
+  let searchFrom = 0; // where to resume looking for "</Placemark>"
+  let bytes = 0;
+  let seen = 0;
+  let stride = 1;
+  let kept: KmlPing[] = [];
+  const events: [number, string][] = [];
+  let lastPing: KmlPing | null = null;
+  let candidate: { block: string; t: number } | null = null;
+
+  function handle(block: string): void {
+    const t = placemarkTime(block);
+    if (t === null || t < opts.startedAtMs || t > opts.closedAtMs) return;
+    const n = seen++;
+    const lastT = candidate?.t ?? lastPing?.t ?? -Infinity;
+    if (
+      t >= lastT &&
+      numberValue(block, "Latitude") !== null &&
+      numberValue(block, "Longitude") !== null
+    ) {
+      candidate = { block, t };
+    }
+    const ev = fieldValue(block, "Event");
+    if (ev && ev !== ROUTINE_EVENT && events.length < maxEvents)
+      events.push([t, ev.split("").join("")]);
+    if (n % stride !== 0) return;
+    const ping = parsePlacemark(block, t);
+    if (!ping) return;
+    kept.push(ping);
+    if (kept.length > maxPoints) {
+      kept = kept.filter((_, i) => i % 2 === 0);
+      stride *= 2;
+    }
+  }
+
+  function push(textChunk: string): void {
+    bytes += textChunk.length;
+    buffer += textChunk;
+    let pos = 0;
+    for (;;) {
+      if (!open) {
+        const s = buffer.indexOf("<Placemark>", pos);
+        if (s < 0) {
+          // Keep a short tail in case "<Placemark>" is split across chunks.
+          pos = Math.max(pos, buffer.length - 10);
+          break;
+        }
+        pos = s;
+        open = true;
+        searchFrom = s + 11;
+      }
+      const e = buffer.indexOf("</Placemark>", searchFrom);
+      if (e < 0) break;
+      handle(buffer.slice(pos + 11, e));
+      pos = e + 12;
+      open = false;
+    }
+    if (open) searchFrom = Math.max(pos + 11, buffer.length - 11);
+    buffer = buffer.slice(pos);
+    if (open) searchFrom -= pos;
+    if (candidate) {
+      const p = parsePlacemark(candidate.block, candidate.t);
+      if (p) lastPing = p;
+      candidate = null;
+    }
+  }
+
+  function finish(): CollectedTrack {
+    const byT = new Map<number, KmlPing>();
+    for (const p of kept) if (!byT.has(p.t)) byT.set(p.t, p);
+    if (lastPing && !byT.has(lastPing.t)) byT.set(lastPing.t, lastPing);
+    const pings = [...byT.values()].sort((a, b) => a.t - b.t);
+    // Over the cap by one (the extra last fix): drop the fix just before it.
+    if (pings.length > maxPoints && pings.length >= 2) pings.splice(pings.length - 2, 1);
+    const evs = [...events].sort((a, b) => a[0] - b[0]);
+    return { pings, events: evs, seen, kept: pings.length, bytes };
+  }
+
+  return { push, finish };
+}
+
+/** Compact checkpoint form of a ping: `[t, lat, lon, alt, velocityKmh, courseDeg, validFix ? 1 : 0]`. */
+export type PingTuple = [number, number, number, number, number, number, number];
+
+/** Convert pings to compact tuples. */
+export function pingsToTuples(pings: KmlPing[]): PingTuple[] {
+  return pings.map((p) => [
+    p.t,
+    p.lat,
+    p.lon,
+    p.alt,
+    p.velocityKmh,
+    p.courseDeg,
+    p.validFix ? 1 : 0,
+  ]);
+}
+
+/** Inverse of `pingsToTuples`. */
+export function tuplesToPings(tuples: PingTuple[]): KmlPing[] {
+  return tuples.map(([t, lat, lon, alt, velocityKmh, courseDeg, v]) => ({
+    t,
+    lat,
+    lon,
+    alt,
+    velocityKmh,
+    courseDeg,
+    validFix: v === 1,
+  }));
+}

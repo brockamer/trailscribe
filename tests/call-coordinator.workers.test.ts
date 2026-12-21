@@ -1466,6 +1466,73 @@ it("a failing closing accounting pass does not reject alarm() or drop the next a
     spy.mockRestore();
   }
 });
+it("a failed closing accounting pass is retried within 10 min, not at the 7 d delete (#377)", async () => {
+  const s = stub();
+  await seed(s, settled({ receivedAt: Date.now() - 1000, terminalAt: Date.now() - 4000 }));
+  const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    const a = await runAlarm(s, async (i) => failing(i, "account"));
+    expect(a.alarm).not.toBeNull();
+    expect(a.alarm!).toBeLessThanOrEqual(a.start + 600000 + 1000);
+    expect((await read(s))?.accounted).toBeUndefined();
+    // Fault cleared: accounted now, so it sleeps until the 7 d delete again.
+    const b = await runAlarm(s, async (i) => {
+      delete (i as Record<string, unknown>).account;
+    });
+    expect((await read(s))?.accounted).toBeDefined();
+    expect(b.alarm!).toBeGreaterThan(b.start + 86400000);
+  } finally {
+    spy.mockRestore();
+  }
+});
+it("a real accounting pass that releases a reservation leaves nothing owed, so the alarm sleeps (#377)", async () => {
+  const s = stub();
+  const r = settled({
+    receivedAt: Date.now() - 1000,
+    terminalAt: Date.now() - 4000,
+    reservation: 900000,
+    held: 900000,
+  });
+  await seed(s, r);
+  await runInDurableObject(s, async (_i, state) => {
+    await state.storage.put("reserved:" + r.day, 900000);
+  });
+  const { alarm, start } = await runAlarm(s);
+  const stored = await read(s);
+  expect(stored?.held).toBeCloseTo(0); // ceil() yields -0
+  expect(stored?.accounted).toBeDefined();
+  expect(alarm!).toBeGreaterThan(start + 86400000);
+});
+it("a finish() that rejects for a non-terminal record does not reject alarm() (#377)", async () => {
+  const s = stub();
+  await seed(s, {
+    ...record(),
+    stage: "admitted",
+    step: "preflight",
+    claimed: false,
+    reservation: 0,
+    generation: 0,
+    sid: undefined,
+    audioKey: undefined,
+  });
+  const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    const { alarm } = await runAlarm(s, async (i) => {
+      const o = i as Record<string, unknown>;
+      o.run = async () => {
+        throw new Error("step failed");
+      };
+      o.finish = async () => {
+        throw new Error("storage write failed");
+      };
+    });
+    expect(alarm).not.toBeNull();
+    const lines = spy.mock.calls.map((c) => JSON.parse(String(c[0])) as Record<string, unknown>);
+    expect(lines.find((l) => l.event === "call_finish_failed")).toMatchObject({ level: "error" });
+  } finally {
+    spy.mockRestore();
+  }
+});
 /**
  * #367 — the production stop procedure sets CALL_ENABLED=false. A call that has
  * not been dialled yet must be refused with no provider request and no charge;

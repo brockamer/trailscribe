@@ -1,4 +1,5 @@
 import type { CallRecord } from "./types.js";
+import { accountingOwed } from "./accounting.js";
 const DAY = 86400000;
 /** Backoff before retrying an audio object whose delete failed. */
 export const AUDIO_DELETE_BACKOFF_MS = 600000;
@@ -24,6 +25,9 @@ export function nextWake(r: CallRecord, now: number): number {
   // The 7 d delete waits for the audio to be gone, so it is only a duty then.
   if (!r.audioKey) wakes.push(due(r.receivedAt + 7 * DAY, now));
   if (!r.reported && r.imei) wakes.push(due(finishedAt, now));
+  // A closing account() that failed leaves the record owing accounting (#377).
+  // nextWake must be given the record as it stands after that pass.
+  if (accountingOwed(r)) wakes.push(due(finishedAt, now));
   if (r.audioKey) wakes.push(now + AUDIO_DELETE_BACKOFF_MS);
   if (r.imei !== "") wakes.push(due(r.receivedAt + DAY, now));
   if (r.sid && !r.costs.telephony && now < r.receivedAt + DAY && (r.priceChecks ?? 0) < 8)

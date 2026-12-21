@@ -37,6 +37,23 @@ export function usageTotals(r: CallRecord): CallTotals {
         : (r.tokenReservation ?? 0),
   };
 }
+/**
+ * True while account() still has a change to write for this record (#377): it
+ * was never accounted, its usage moved, or its held reservation differs from
+ * the target. Pure and derived from the record, so a failed accounting pass
+ * can be retried without any new stored state.
+ */
+export function accountingOwed(r: CallRecord): boolean {
+  const totals = usageTotals(r);
+  const old = r.accounted;
+  if (!old) return true;
+  const held = r.held ?? r.reservation;
+  const target = r.reservation > 0 ? Math.ceil(totals.estimateUsd * 1e6 - 1e-6) : held;
+  return (
+    (Object.keys(totals) as (keyof CallTotals)[]).some((k) => totals[k] !== old[k]) ||
+    held !== target
+  );
+}
 /** Compose existing text totals and call usage without writing either back to KV. */
 export async function combinedMonthlyTotals(env: Env) {
   const ledger = await monthlyTotals(env);

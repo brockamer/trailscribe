@@ -1,10 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { nextWake, RETRY_MAX_MS } from "../src/core/call/schedule.js";
+import { nextWake, RETRY_MAX_MS, AUDIO_DELETE_BACKOFF_MS } from "../src/core/call/schedule.js";
+import { usageTotals } from "../src/core/call/accounting.js";
 import type { CallRecord } from "../src/core/call/types.js";
 const DAY = 86400000;
 const now = 1_000_000_000_000;
 function rec(extra: Partial<CallRecord> = {}): CallRecord {
-  return {
+  const r: CallRecord = {
     key: "a".repeat(64),
     imei: "",
     number: "",
@@ -22,6 +23,9 @@ function rec(extra: Partial<CallRecord> = {}): CallRecord {
     reported: true,
     ...extra,
   };
+  // Settled as account() would leave it, unless a test says otherwise.
+  if (!("accounted" in extra)) r.accounted = usageTotals(r);
+  return r;
 }
 describe("nextWake", () => {
   it("unclaimed non-terminal runs in 1 s", () => {
@@ -108,6 +112,23 @@ describe("nextWake", () => {
       nextWake(rec({ ...base, stage: "dial_submitted", claimed: true, deadline: now + 7000 }), now),
     ).toBe(now + 7000);
     expect(nextWake(rec({ ...base, stage: "admitted", claimed: false }), now)).toBe(now + 1000);
+  });
+  it("a past-due 7 d delete runs at once, then backs off up to 10 min (#377)", () => {
+    const del = (receivedAt: number) => nextWake(rec({ receivedAt }), now);
+    expect(del(now - 7 * DAY)).toBe(now);
+    expect(del(now - 7 * DAY - 4000)).toBe(now + 4000);
+    expect(del(now - 9 * DAY)).toBe(now + RETRY_MAX_MS);
+    // While the audio is still there the delete is not yet a duty.
+    // Overdue 4 s, so without the audioKey guard this would be now + 4000.
+    expect(nextWake(rec({ receivedAt: now - 7 * DAY - 4000, audioKey: "call/x.wav" }), now)).toBe(
+      now + AUDIO_DELETE_BACKOFF_MS,
+    );
+  });
+  it("a record still owing accounting retries with backoff (#377)", () => {
+    expect(nextWake(rec({ terminalAt: now - 4000, accounted: undefined }), now)).toBe(now + 4000);
+    expect(nextWake(rec({ terminalAt: now - 3 * 3600000, accounted: undefined }), now)).toBe(
+      now + RETRY_MAX_MS,
+    );
   });
   it("fully settled record wakes at receivedAt + 7d", () => {
     const r = rec();

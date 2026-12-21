@@ -30,7 +30,7 @@ import { monthlyTotals } from "../ledger.js";
 import { CallNotPlaced } from "./errors.js";
 import { formatCallOutcome, classifyStepError } from "./outcome.js";
 import { applyCreateResult, MONITOR_AFTER_DIAL_MS, type CreateResult } from "./create-result.js";
-import { usageTotals, blankCallTotals as blank } from "./accounting.js";
+import { usageTotals, accountingOwed, blankCallTotals as blank } from "./accounting.js";
 const requestSchema = z.object({
   key: z.string().regex(/^[a-f0-9]{64}$/),
   imei: z.string().regex(/^\d{15}$/),
@@ -251,7 +251,20 @@ export class CallCoordinator {
         const { outcome, reason } = classifyStepError(e, record.step);
         const failedStep =
           record.step === "monitor" || record.step === "done" ? "dial" : record.step;
-        await this.finish(record.key, outcome, reason, undefined, failedStep);
+        // A reject here must not end alarm() before the next alarm is set (#377).
+        try {
+          await this.finish(record.key, outcome, reason, undefined, failedStep);
+        } catch (f) {
+          console.log(
+            JSON.stringify({
+              event: "call_finish_failed",
+              level: "error",
+              key: record.key,
+              step: record.step,
+              error: f instanceof Error ? f.message.slice(0, 120) : "unknown",
+            }),
+          );
+        }
       }
     }
     const remaining = (await this.state.storage.list<CallRecord>({ prefix: "call:" })).values();
@@ -260,8 +273,9 @@ export class CallCoordinator {
       // A throw here must not reject alarm() before the next alarm is set: the
       // runtime gives up on a rejected alarm and strands the record (#373).
       // account() is idempotent, so the next wake retries it.
+      let latest = r;
       try {
-        await this.account(r);
+        latest = (await this.account(r)) ?? r;
       } catch (e) {
         console.log(
           JSON.stringify({
@@ -272,7 +286,7 @@ export class CallCoordinator {
           }),
         );
       }
-      wake = Math.min(wake, nextWake(r, Date.now()));
+      wake = Math.min(wake, nextWake(latest, Date.now()));
     }
     // Earliest real duty, never sooner than 1 s from now (bounds a past-due duty to one run a second).
     // `schedule` keeps any earlier alarm that another path set during this run.
@@ -869,20 +883,16 @@ export class CallCoordinator {
       await this.state.storage.delete("call:" + r.key);
   }
 
-  private async account(r: CallRecord): Promise<void> {
-    await this.state.storage.transaction(async (tx) => {
+  /** Returns the record as stored after the pass, so callers see what is still owed (#377). */
+  private async account(r: CallRecord): Promise<CallRecord | undefined> {
+    return this.state.storage.transaction(async (tx) => {
       const current = await tx.get<CallRecord>("call:" + r.key);
-      if (!current) return;
+      if (!current) return undefined;
       const totals = usageTotals(current);
       const old = current.accounted ?? blank();
       const held = current.held ?? current.reservation;
       const target = current.reservation > 0 ? Math.ceil(totals.estimateUsd * 1e6 - 1e-6) : held;
-      if (
-        (Object.keys(totals) as (keyof CallTotals)[]).every((k) => totals[k] === old[k]) &&
-        current.accounted &&
-        held === target
-      )
-        return;
+      if (!accountingOwed(current)) return current;
       for (const period of [r.day, r.day.slice(0, 7)]) {
         const aggregate = (await tx.get<CallTotals>("totals:" + period)) ?? blank();
         for (const k of Object.keys(totals) as (keyof CallTotals)[])
@@ -903,6 +913,7 @@ export class CallCoordinator {
         current.held = target;
       }
       await tx.put("call:" + r.key, current);
+      return current;
     });
   }
 }

@@ -64,15 +64,6 @@ interface ResolvedPublishPath {
 }
 
 /**
- * Derive the dated path + slug + public URL for a post. Shared across all
- * three publish callers (publishPost, publishTrackPost, publishPostWithImage)
- * — they differ in render shape and commit mechanism, but the slug-and-path
- * derivation is identical.
- *
- * The caller resolves `now` (request time for !post / postimg; closedAt for
- * track) before calling. Keeps this helper pure.
- */
-/**
  * The date a journal post carries (#345). Jekyll takes a post's URL day and
  * shown date from front-matter `date:`, converted to the site timezone; the
  * journal sets none, so GitHub Pages builds in UTC, and a date written with an
@@ -98,6 +89,15 @@ export function journalDate(
   return { pathDate: local, date, dateUtc: instant.toISOString() };
 }
 
+/**
+ * Derive the dated path + slug + public URL for a post. Shared across all
+ * three publish callers (publishPost, publishTrackPost, publishPostWithImage)
+ * — they differ in render shape and commit mechanism, but the slug-and-path
+ * derivation is identical.
+ *
+ * The caller resolves `now` (request time for !post / postimg; closedAt for
+ * track) before calling. Keeps this helper pure.
+ */
 async function resolvePublishPath(args: {
   env: Env;
   title: string;

@@ -1032,7 +1032,11 @@ export async function handleStopTrack(
           idemKey,
           "track_points",
           async () => {
+            const t0 = Date.now();
             const out = await streamMapShareTrack(env, startedAt, closedAt, TRACK_STREAM_MAX_BYTES);
+            // Wall time of the stream, network read included (Workers advance
+            // Date.now() only across I/O); not CPU time.
+            const ms = Date.now() - t0;
             if ("tooLong" in out) return out;
             log({
               event: "track_points_collected",
@@ -1043,6 +1047,7 @@ export async function handleStopTrack(
               events: out.events.length,
               bytes: out.bytes,
               thinned: out.kept < out.seen,
+              ms,
             });
             return {
               v: 1,

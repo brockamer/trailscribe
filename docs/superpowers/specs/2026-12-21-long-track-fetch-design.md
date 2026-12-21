@@ -54,8 +54,8 @@ search the raw bytes for `</Placemark>` and decode only the kept blocks.
    they arrive. No whole-body string exists, so memory is bounded by one chunk plus the kept fixes.
 2. **Thin by stride doubling, while streaming.** Every fix is kept until `TRACK_MAX_POINTS`
    (proposed 2,000) is reached; then every other kept fix is dropped and the stride doubles, so
-   from then on only every 2nd (then 4th, …) placemark is fully parsed. Other placemarks are only
-   located, not parsed. The last fix is always kept. An outing under the cap is unchanged however
+   from then on only every 2nd (then 4th, …) placemark is fully parsed. Other placemarks get only the time,
+   Event, Latitude and Longitude reads. The earliest and latest fixes are always kept. An outing under the cap is unchanged however
    long its window (a sparse multi-day outing is not thinned); a 48-h outing at 30 s keeps 1,440
    fixes (every 4th). Fixes outside `[startedAt, closedAt]` are dropped client-side, and fixes are
    de-duplicated by time and sorted once.
@@ -70,11 +70,11 @@ search the raw bytes for `</Placemark>` and decode only the kept blocks.
    and the counts `seen` and `kept`. The post and `pingCount` show `seen` (the real number of
    fixes); metrics use the kept fixes. It replaces `track_kml` for new Stops. Replay of older checkpoints for
    the 48 h an idempotency record lives: a `track_kml` string is parsed as today; a `tooLong`
-   marker replays its refusal as today. A retry therefore never fetches twice and never posts
+   marker replays its refusal, shown as "over N". A retry therefore never fetches twice and never posts
    twice (`publish_track` / `track_publish` checkpoints unchanged).
 5. **Raise the 1 MiB refusal.** The ceiling becomes a streamed-byte limit set from the staging
    measurement (the target is at least 16 MiB, which covers 48 h at 30 s with margin). Past it the
-   reader stops and the Stop is refused with the same "Track too long to post (N points)" reply
+   reader stops and the Stop is refused with a "Track too long to post (over N points)" reply
    and `track_too_long` log, before any parse of the rest. The staging test runs at the ceiling.
 6. **Replace `rawKml` in the track record with the compact points.** The #339 audit
    rebuilt each post's fixes and device events from `rawKml`. The record

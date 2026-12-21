@@ -1087,6 +1087,18 @@ describe("Stop Track streamed feed (#361)", () => {
     expect(JSON.stringify(l[0])).not.toMatch(/lat|lon/i);
   });
 
+  test("a fix outside the session window is excluded from the count (#361)", async () => {
+    await deliver([start(T0)]);
+    // kmlOf places fix 0 at 16:00:00; T0 is 15:51:30 and the Stop is at T (16:24:30).
+    const inside = [near(0), near(60), near(120)];
+    const outside: [number, number, number] = [40 * 3600, LAT, LON];
+    fetchSpy.mockImplementation(streamStub(kmlOf([...inside, outside]), { realWindow: true }));
+    await deliver([stop(T)]);
+    expect(publishSpy.mock.calls[0][0].metrics.pingCount).toBe(3);
+    expect(logged("track_points_collected")[0].seen).toBe(3);
+    expect(typeof logged("track_points_collected")[0].ms).toBe("number");
+  });
+
   test("the track record keeps points and events, not the raw KML", async () => {
     await deliver([start(T0)]);
     await deliver([stop(T)]);

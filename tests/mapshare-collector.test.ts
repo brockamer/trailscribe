@@ -64,6 +64,23 @@ describe("createPingCollector", () => {
     expect(out.seen).toBe(expected.size);
   });
 
+  test("a thinned feed in descending or shuffled order keeps the earliest and latest fix (#361)", () => {
+    const n = 5000;
+    const times = Array.from({ length: n }, (_, i) => T0 + i * 1000);
+    const rnd = lcg(7);
+    const shuffled = [...times].sort(() => rnd() - 0.5);
+    for (const order of [[...times].reverse(), shuffled]) {
+      const out = collect(feed(order.map((t) => pm(t))), [4096], {
+        startedAtMs: T0,
+        closedAtMs: T0 + n * 1000,
+      });
+      expect(out.seen).toBe(n);
+      expect(out.kept).toBeLessThanOrEqual(TRACK_MAX_POINTS);
+      expect(out.pings[0].t).toBe(times[0]);
+      expect(out.pings[out.pings.length - 1].t).toBe(times[n - 1]);
+    }
+  });
+
   test("long synthetic feed is thinned within cap, keeps last, sorted, unique", () => {
     const parts: string[] = [];
     for (let i = 0; i < 5760; i++) parts.push(pm(T0 + i * 30000));

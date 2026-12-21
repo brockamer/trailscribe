@@ -12,15 +12,20 @@ import type { Env } from "../../src/env.js";
  */
 export function streamStub(
   kml: string,
+  opts: { realWindow?: boolean } = {},
 ): (
   env: Env,
   startedAtMs: number,
   closedAtMs: number,
   maxBytes: number,
 ) => Promise<CollectedTrack | TooLongTrack> {
-  return async (_env, _startedAtMs, _closedAtMs, maxBytes) => {
+  return async (_env, startedAtMs, closedAtMs, maxBytes) => {
     // Wide window: the old fixtures were never filtered by the session window.
-    const c = createPingCollector({ startedAtMs: 0, closedAtMs: Number.MAX_SAFE_INTEGER });
+    const c = createPingCollector(
+      opts.realWindow
+        ? { startedAtMs, closedAtMs }
+        : { startedAtMs: 0, closedAtMs: Number.MAX_SAFE_INTEGER },
+    );
     const bytes = new TextEncoder().encode(kml).length;
     c.push(kml);
     const out = c.finish();

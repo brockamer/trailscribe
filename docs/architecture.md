@@ -109,7 +109,7 @@ control Replicate's retries (see "Async completion" below).
 | `src/adapters/publish/github-pages.ts`        | `publishPost()`, `publishPostWithImage()`, `publishTrackPost()` — GitHub Contents API commits           |
 | `src/adapters/location/geocode.ts`            | `reverseGeocode()` — Nominatim, cached 24 h in `TS_CACHE`                                               |
 | `src/adapters/location/weather.ts`            | `currentWeather()` / `currentWeatherDetail()` — Open-Meteo, cached 1 h in `TS_CACHE`                    |
-| `src/adapters/location/mapshare.ts`           | `fetchMapShareKml()` / `parsePings()` — Garmin MapShare KML feed (Mode B)                               |
+| `src/adapters/location/mapshare.ts`           | `streamMapShareTrack()` / `parsePings()` — Garmin MapShare KML feed (Mode B)                            |
 | `src/adapters/storage/kv.ts`                  | Typed KV helpers (`getJSON`, `putJSON`, `exists`)                                                       |
 | `src/adapters/logging/worker-logs.ts`         | Structured JSON logger                                                                                  |
 

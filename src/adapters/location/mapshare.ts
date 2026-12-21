@@ -190,7 +190,7 @@ export interface CollectedTrack {
   pings: KmlPing[];
   /** Device events `[t, text]`, sorted oldest-first, capped. */
   events: [number, string][];
-  /** In-window fixes with a valid time and coordinates, distinct by time (before thinning); equals `parsePings` for the same feed. */
+  /** In-window fixes with a valid time and coordinates, distinct by time (before thinning); equals `parsePings` after de-dup by time and the window filter. */
   seen: number;
   /** Number of fixes in `pings`. */
   kept: number;
@@ -277,10 +277,10 @@ function parsePlacemark(block: string, t: number): KmlPing | null {
  *
  * Chunks may split a placemark anywhere; only the unfinished tail is buffered. Fixes outside
  * `[startedAtMs, closedAtMs]` (inclusive) are dropped. Up to `maxPoints` fixes are kept; past that
- * every other kept fix is dropped and the stride doubles, so later placemarks are only located, not
- * field-parsed, except that device events (non-empty, not routine) are always recorded (the first
+ * every other kept fix is dropped and the stride doubles, so later off-stride placemarks get only the time,
+ * Event, Latitude and Longitude reads, except that device events (non-empty, not routine) are always recorded (the first
  * `maxEvents` in arrival order) and the latest in-window fix with coordinates is always kept. The
- * result never exceeds `maxPoints`. Within the cap the result equals `parsePings` after de-dup by t.
+ * result never exceeds `maxPoints`. Within the cap the result equals `parsePings` after de-dup by time and the window filter.
  * `bytes` counts UTF-16 units pushed, not raw bytes; the caller counts raw bytes.
  */
 export function createPingCollector(opts: {
@@ -303,12 +303,16 @@ export function createPingCollector(opts: {
   const eventKeys = new Set<string>();
   let lastPing: KmlPing | null = null;
   let candidate: { block: string; t: number } | null = null;
+  // Earliest in-window fix, tracked like the latest so a thinned, not-oldest-first feed keeps both ends.
+  let firstPing: KmlPing | null = null;
+  let firstCandidate: { block: string; t: number } | null = null;
 
   function handle(block: string): void {
     const t = placemarkTime(block);
     if (t === null || t < opts.startedAtMs || t > opts.closedAtMs) return;
     const ev = fieldValue(block, "Event");
     if (ev && ev !== ROUTINE_EVENT && events.length < maxEvents) {
+      // Copy the text so the event does not keep the (sliced) placemark buffer alive.
       const text = ev.split("").join("");
       const evKey = `${t}|${text}`;
       if (!eventKeys.has(evKey)) {
@@ -323,6 +327,7 @@ export function createPingCollector(opts: {
     const n = seen++;
     const lastT = candidate?.t ?? lastPing?.t ?? -Infinity;
     if (t >= lastT) candidate = { block, t };
+    if (t < (firstCandidate?.t ?? firstPing?.t ?? Infinity)) firstCandidate = { block, t };
     if (n % stride !== 0) return;
     const ping = parsePlacemark(block, t);
     if (!ping) return;
@@ -363,15 +368,22 @@ export function createPingCollector(opts: {
       if (p) lastPing = p;
       candidate = null;
     }
+    if (firstCandidate) {
+      const p = parsePlacemark(firstCandidate.block, firstCandidate.t);
+      if (p) firstPing = p;
+      firstCandidate = null;
+    }
   }
 
   function finish(): CollectedTrack {
     const byT = new Map<number, KmlPing>();
     for (const p of kept) if (!byT.has(p.t)) byT.set(p.t, p);
+    if (firstPing && !byT.has(firstPing.t)) byT.set(firstPing.t, firstPing);
     if (lastPing && !byT.has(lastPing.t)) byT.set(lastPing.t, lastPing);
     const pings = [...byT.values()].sort((a, b) => a.t - b.t);
-    // Over the cap by one (the extra last fix): drop the fix just before it.
-    if (pings.length > maxPoints && pings.length >= 2) pings.splice(pings.length - 2, 1);
+    // Over the cap by the extra earliest/latest fixes: drop interior fixes, never the two ends.
+    while (pings.length > maxPoints && pings.length > 2)
+      pings.splice(Math.floor(pings.length / 2), 1);
     const evs = [...events].sort((a, b) => a[0] - b[0]);
     return { pings, events: evs, seen, kept: pings.length, bytes };
   }

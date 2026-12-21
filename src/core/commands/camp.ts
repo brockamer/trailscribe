@@ -11,8 +11,12 @@ import { fitsLongReply } from "../reply.js";
 
 type CampCommand = Extract<ParsedCommand, { type: "camp" }>;
 
-/** Typical measured total (see `ESTIMATED_POST_TOKENS`): 345–581 on Opus 5.5 (#265). */
-const ESTIMATED_CAMP_TOKENS = 600;
+/**
+ * Typical measured total (see `ESTIMATED_POST_TOKENS`): 345–581 on Opus 5.5
+ * with the 280-character prompt (#265); 864 on staging with the D16 prompt
+ * (#336, 2026-12-21, a 1,388-byte answer).
+ */
+const ESTIMATED_CAMP_TOKENS = 900;
 /**
  * Output cap (#265). Without one, OpenRouter reserves credit for 65,536
  * completion tokens (about $1.31 on Opus 5.5) and returns 402 when the balance

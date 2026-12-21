@@ -11,8 +11,12 @@ import { fitsLongReply } from "../reply.js";
 
 type AiCommand = Extract<ParsedCommand, { type: "ai" }>;
 
-/** Typical measured total (see `ESTIMATED_POST_TOKENS`): 418–456 on Opus 5.5 (#265). */
-const ESTIMATED_AI_TOKENS = 600;
+/**
+ * Typical measured total (see `ESTIMATED_POST_TOKENS`): 418–456 on Opus 5.5
+ * with the 280-character prompt (#265); 520 and 1,129 on staging with the
+ * D16 prompt (#336, 2026-12-21, answers of 1,095 and 1,434 bytes).
+ */
+const ESTIMATED_AI_TOKENS = 1200;
 /**
  * Output cap (#265). Without one, OpenRouter reserves credit for 65,536
  * completion tokens (about $1.31 on Opus 5.5) before the call runs and returns

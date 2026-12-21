@@ -244,8 +244,9 @@ export class CallCoordinator {
             error: e instanceof Error ? e.message.slice(0, 120) : "unknown",
           }),
         );
-        // finish() is a no-op on a terminal record; skipping it keeps one more
-        // storage call out of this catch, where a reject would end alarm() (#373).
+        // Not finish() for a terminal record (#373): it changes nothing there, but
+        // it re-arms the alarm at now + 1 s, which would defeat nextWake's backoff,
+        // and a storage reject inside it would end alarm() before the next alarm.
         if (record.stage === "terminal") continue;
         const { outcome, reason } = classifyStepError(e, record.step);
         const failedStep =

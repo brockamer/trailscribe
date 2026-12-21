@@ -1419,6 +1419,9 @@ function failing(instance: unknown, method: "change" | "account") {
 it("a result step whose writes keep failing backs off and reports once the fault clears (#373)", async () => {
   const unsent = (ageMs: number) => ({
     ...settled({ imei: "123456789012345", reported: false }),
+    // A dialled call: its unpriced telephony is a second duty that the failing
+    // write cannot advance (Fable, PR #376).
+    sid: "CA" + "1".repeat(32),
     outcome: "busy" as const,
     receivedAt: Date.now() - ageMs - 60000,
     terminalAt: Date.now() - ageMs,

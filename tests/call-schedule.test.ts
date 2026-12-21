@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { nextWake, REPORT_RETRY_MAX_MS } from "../src/core/call/schedule.js";
+import { nextWake, RETRY_MAX_MS } from "../src/core/call/schedule.js";
 import type { CallRecord } from "../src/core/call/types.js";
 const DAY = 86400000;
 const now = 1_000_000_000_000;
@@ -43,7 +43,7 @@ describe("nextWake", () => {
     expect(unsent(4000)).toBe(now + 4000);
     expect(unsent(60000)).toBe(now + 60000);
     // Capped at 10 min, however long it has been failing.
-    expect(unsent(3 * 3600000)).toBe(now + REPORT_RETRY_MAX_MS);
+    expect(unsent(3 * 3600000)).toBe(now + RETRY_MAX_MS);
   });
   it("an unsent result without terminalAt measures from receivedAt (#373)", () => {
     const r = rec({ imei: "123456789012345", reported: false, receivedAt: now - 5000 });
@@ -69,7 +69,18 @@ describe("nextWake", () => {
   });
   it("price check due wakes at max(priceCheckAt, now)", () => {
     expect(nextWake(rec({ sid: "CA1", priceCheckAt: now + 5000 }), now)).toBe(now + 5000);
-    expect(nextWake(rec({ sid: "CA1", priceCheckAt: now - 5000 }), now)).toBe(now);
+    // Past due: it ran and failed to move priceCheckAt, so it backs off (#373).
+    expect(nextWake(rec({ sid: "CA1", priceCheckAt: now - 5000 }), now)).toBe(now + 5000);
+  });
+  it("a dialled call whose price check cannot advance backs off, not 1 s (#373)", () => {
+    const r = rec({ imei: "123456789012345", reported: false, sid: "CA1", terminalAt: now - 4000 });
+    expect(nextWake(r, now)).toBe(now + 4000);
+  });
+  it("a past-due erasure retries with backoff; an on-time one runs at once (#373)", () => {
+    const erase = (receivedAt: number) => rec({ imei: "123456789012345", receivedAt });
+    expect(nextWake(erase(now - DAY), now)).toBe(now);
+    expect(nextWake(erase(now - DAY - 4000), now)).toBe(now + 4000);
+    expect(nextWake(erase(now - 2 * DAY), now)).toBe(now + RETRY_MAX_MS);
   });
   it("price check is not due once priced, exhausted or past 24h", () => {
     const week = rec().receivedAt + 7 * DAY;

@@ -5,6 +5,9 @@ import { makeApp } from "../src/app.js";
 import { readJob, writeJob, type PostImgJob } from "../src/core/jobs.js";
 import { readRecord, writeRecord } from "../src/core/idempotency.js";
 import { sendReply } from "../src/adapters/outbound/garmin-ipc-inbound.js";
+import { fakeImages, imagesError, type ScriptedOutput } from "./helpers/images.js";
+import err422 from "./fixtures/garmin-ipc/media-422.json";
+import okMedia from "./fixtures/garmin-ipc/media-200.json";
 import { makeTestEnv } from "./helpers/env.js";
 import { makeExecCtx } from "./helpers/exec-ctx.js";
 import {
@@ -55,13 +58,22 @@ function json(obj: unknown, status = 200): Response {
   });
 }
 
+let mediaPosts: FormData[];
+let mediaResponse: () => Response;
+
 function routeFetch(opts: { contentsFails?: boolean } = {}) {
+  mediaPosts = [];
+  mediaResponse = () => json(okMedia);
   calls = [];
   commitCount = 0;
   contentsPutCount = 0;
   globalThis.fetch = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
     const u = typeof url === "string" ? url : url.toString();
     calls.push(u);
+    if (u.endsWith("/api/Messaging/Media")) {
+      mediaPosts.push((init as RequestInit).body as FormData);
+      return mediaResponse();
+    }
     if (u.includes("replicate.delivery")) {
       return new Response(new Uint8Array([1, 2, 3, 4]), {
         status: 200,
@@ -446,5 +458,190 @@ describe("POST /replicate/callback — recorded staging callback (#268)", () => 
     expect(sendReplyMock).toHaveBeenCalledTimes(1);
     expect((await readRecord(env, KEY))?.status).toBe("completed");
     expect(await readJob(env, KEY)).toBeUndefined();
+  });
+});
+
+describe("POST /replicate/callback — device image (#337)", () => {
+  const OK_AVIF: ScriptedOutput = { contentType: "image/avif", bytes: 5000 };
+  const mediaLines = (ev: string) => loggedLines().filter((l) => l.event === ev);
+  const noMedia = () => expect(mediaPosts).toHaveLength(0);
+
+  function withImages(script: ScriptedOutput[]) {
+    const fake = fakeImages(script);
+    env.IMAGES = fake.binding;
+    return fake;
+  }
+
+  test("text reply goes before the media POST; caption is the title; one media sent line", async () => {
+    withImages([OK_AVIF]);
+    sendReplyMock.mockImplementation(async () => {
+      calls.push("TEXT");
+      return { count: 1 };
+    });
+    await seedJob();
+    await callback(SUCCEEDED);
+    const textAt = calls.indexOf("TEXT");
+    const mediaAt = calls.findIndex((c) => c.endsWith("/api/Messaging/Media"));
+    expect(textAt).toBeGreaterThan(-1);
+    expect(mediaAt).toBeGreaterThan(textAt);
+    expect(mediaPosts).toHaveLength(1);
+    expect(mediaPosts[0].get("Message")).toBe("Sabrina Sunset");
+    expect(mediaLines("postimg_media_sent")).toHaveLength(1);
+    expect(mediaLines("postimg_media_sent")[0]).toMatchObject({
+      key: KEY,
+      quality: 75,
+      bytes: 5000,
+    });
+    expect(mediaLines("postimg_media_failed")).toHaveLength(0);
+  });
+
+  test("a duplicate callback after completion sends exactly one media POST", async () => {
+    withImages([OK_AVIF, OK_AVIF]);
+    await seedJob();
+    await callback(SUCCEEDED);
+    await callback(SUCCEEDED);
+    expect(mediaPosts).toHaveLength(1);
+  });
+
+  test("a pre-seeded claim: no transform, no media POST, postimg_media_skipped", async () => {
+    const fake = withImages([OK_AVIF]);
+    await env.TS_IDEMPOTENCY.put(`media_claim:${KEY}`, "{}");
+    await seedJob();
+    await callback(SUCCEEDED);
+    expect(fake.attempts).toHaveLength(0);
+    noMedia();
+    expect(mediaLines("postimg_media_skipped")[0]).toMatchObject({
+      key: KEY,
+      reason: "already_claimed",
+    });
+  });
+
+  test("a failed claim write: no media POST, one failed line at stage claim", async () => {
+    const fake = withImages([OK_AVIF]);
+    const realPut = env.TS_IDEMPOTENCY.put.bind(env.TS_IDEMPOTENCY);
+    vi.spyOn(env.TS_IDEMPOTENCY, "put").mockImplementation(
+      async (...args: Parameters<KVNamespace["put"]>) => {
+        if (args[0].startsWith("media_claim:")) throw new Error("KV PUT 503");
+        return realPut(...args);
+      },
+    );
+    await seedJob();
+    await callback(SUCCEEDED);
+    noMedia();
+    expect(fake.attempts).toHaveLength(0);
+    const f = mediaLines("postimg_media_failed");
+    expect(f).toHaveLength(1);
+    expect(f[0]).toMatchObject({ stage: "claim", key: KEY });
+  });
+
+  test("text-only fallback (render failed): no media step", async () => {
+    const fake = withImages([OK_AVIF]);
+    await seedJob();
+    await callback({ id: "pred-1", status: "failed", error: "NSFW" });
+    noMedia();
+    expect(fake.attempts).toHaveLength(0);
+    expect(mediaLines("postimg_media_failed")).toHaveLength(0);
+  });
+
+  test("a failed text reply: no media step", async () => {
+    const fake = withImages([OK_AVIF]);
+    sendReplyMock.mockRejectedValueOnce(new Error("IPC 503"));
+    await seedJob();
+    await callback(SUCCEEDED);
+    noMedia();
+    expect(fake.attempts).toHaveLength(0);
+    expect(await env.TS_IDEMPOTENCY.get(`media_claim:${KEY}`)).toBeNull();
+  });
+
+  const failureCases: Array<[string, () => void, Record<string, unknown>]> = [
+    ["binding missing", () => undefined, { stage: "transform", error: "IMAGES binding missing" }],
+    [
+      "transform throws 9422",
+      () => withImages([{ error: imagesError(9422) }]),
+      { stage: "transform", code: 9422 },
+    ],
+    [
+      "not avif",
+      () => withImages([{ contentType: "image/webp", bytes: 10 }]),
+      { stage: "transform", contentType: "image/webp" },
+    ],
+    [
+      "too large",
+      () =>
+        withImages([
+          { contentType: "image/avif", bytes: 1_200_000 },
+          { contentType: "image/avif", bytes: 1_100_000 },
+        ]),
+      { stage: "too_large", bytes: 1_100_000 },
+    ],
+    [
+      "send 422",
+      () => {
+        withImages([OK_AVIF]);
+        mediaResponse = () => json(err422, 422);
+      },
+      { stage: "send", status: 422, code: 17 },
+    ],
+  ];
+  test.each(failureCases)(
+    "%s: one failed line, callback still completes",
+    async (_n, setup, want) => {
+      setup();
+      await seedJob();
+      await callback(SUCCEEDED);
+      const f = mediaLines("postimg_media_failed");
+      expect(f).toHaveLength(1);
+      expect(f[0]).toMatchObject({ level: "warn", key: KEY, imei: JOB.imei, ...want });
+      expect(mediaLines("postimg_media_sent")).toHaveLength(0);
+      expect(loggedLines().find((l) => l.event === "postimg_finish_ms")).toMatchObject({
+        key: KEY,
+      });
+      expect((await readRecord(env, KEY))?.status).toBe("completed");
+      expect(await readJob(env, KEY)).toBeUndefined();
+    },
+  );
+
+  test("postimg_finish_ms is logged and the job deleted before the /Media request", async () => {
+    withImages([OK_AVIF]);
+    await seedJob();
+    let jobGoneAtMedia: boolean | undefined;
+    let finishLoggedAtMedia = false;
+    mediaResponse = () => {
+      finishLoggedAtMedia = loggedLines().some((l) => l.event === "postimg_finish_ms");
+      return json(okMedia);
+    };
+    const realDelete = env.TS_IDEMPOTENCY.delete.bind(env.TS_IDEMPOTENCY);
+    let jobDeleted = false;
+    vi.spyOn(env.TS_IDEMPOTENCY, "delete").mockImplementation(async (k: string) => {
+      if (k.startsWith("job:")) jobDeleted = true;
+      return realDelete(k);
+    });
+    const origMedia = mediaResponse;
+    mediaResponse = () => {
+      jobGoneAtMedia = jobDeleted;
+      return origMedia();
+    };
+    await callback(SUCCEEDED);
+    expect(mediaPosts).toHaveLength(1);
+    expect(finishLoggedAtMedia).toBe(true);
+    expect(jobGoneAtMedia).toBe(true);
+  });
+
+  test("no log line contains image bytes", async () => {
+    withImages([OK_AVIF]);
+    await seedJob();
+    await callback(SUCCEEDED);
+    const bad = new Set(["deviceImage", "data", "source"]);
+    const walk = (v: unknown): void => {
+      if (v instanceof ArrayBuffer || ArrayBuffer.isView(v)) throw new Error("bytes in log");
+      if (v && typeof v === "object") {
+        for (const [k, x] of Object.entries(v)) {
+          if (bad.has(k)) throw new Error(`log key ${k}`);
+          if (k === "bytes" && typeof x !== "number") throw new Error("non-numeric bytes");
+          walk(x);
+        }
+      }
+    };
+    for (const l of loggedLines()) expect(() => walk(l)).not.toThrow();
   });
 });

@@ -94,25 +94,12 @@ function readNumberField(block: string, name: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-/**
- * GET the operator's MapShare KML feed for a session window.
- *
- * URL composes from MAPSHARE_BASE (the Garmin host root, e.g.
- * https://share.garmin.com — must NOT include the per-tenant slug) +
- * /Feed/Share/<MAPSHARE_KEY> + d1/d2 ISO 8601 query params. The same
- * MAPSHARE_BASE is used by link builders (where/share/blast) which compose
- * the public page URL as `${MAPSHARE_BASE}/${MAPSHARE_KEY}`.
- * d1/d2 are inclusive bounds in UTC.
- *
- * No retry — Garmin's share endpoint is fast and the caller (handleStopTrack)
- * runs inside withCheckpoint; transient failures bubble up so a Garmin webhook
- * retry can re-attempt. Throws MapShareError with the HTTP status on non-200.
- */
-export async function fetchMapShareKml(
+/** URL and headers of the MapShare KML feed for a session window (d1/d2 inclusive, UTC). */
+function feedRequest(
   env: Env,
   startedAtMs: number,
   closedAtMs: number,
-): Promise<string> {
+): { url: string; headers: Record<string, string> } {
   const d1 = new Date(startedAtMs).toISOString();
   const d2 = new Date(closedAtMs).toISOString();
   const url = `${env.MAPSHARE_BASE}/Feed/Share/${env.MAPSHARE_KEY}?d1=${d1}&d2=${d2}`;
@@ -126,6 +113,37 @@ export async function fetchMapShareKml(
     // `curl -u ":<code>"` returns 200 + KML; no auth returns 401.
     headers.Authorization = `Basic ${btoa(`:${env.MAPSHARE_PASSWORD}`)}`;
   }
+  return { url, headers };
+}
+
+/** Result of `streamMapShareTrack` when the feed is over the byte ceiling. */
+export interface TooLongTrack {
+  tooLong: true;
+  /** Raw bytes read before the reader was cancelled (over `maxBytes`). */
+  bytes: number;
+  /** Fixes seen in the window before the stop. */
+  placemarks: number;
+}
+
+/**
+ * Stream the operator's MapShare KML feed for a session window into a collector (#361).
+ *
+ * URL: MAPSHARE_BASE (host root, no slug) + /Feed/Share/<MAPSHARE_KEY> + d1/d2.
+ * One request; the body is read in chunks, raw bytes are counted, and text is decoded with a
+ * single streaming `TextDecoder` (so a multi-byte character split across chunks decodes right)
+ * and pushed to `createPingCollector`. No whole-body string exists.
+ *
+ * Past `maxBytes` of raw body the reader is cancelled and `{ tooLong: true, bytes, placemarks }`
+ * is returned. A null body is an empty feed. No retry: failures bubble up (MapShareError with the
+ * HTTP status on non-200) so a Garmin webhook retry can re-attempt.
+ */
+export async function streamMapShareTrack(
+  env: Env,
+  startedAtMs: number,
+  closedAtMs: number,
+  maxBytes: number,
+): Promise<CollectedTrack | TooLongTrack> {
+  const { url, headers } = feedRequest(env, startedAtMs, closedAtMs);
   const res = await fetch(url, { headers });
   if (!res.ok) {
     log({
@@ -139,7 +157,25 @@ export async function fetchMapShareKml(
       message: `MapShare fetch returned HTTP ${res.status}`,
     });
   }
-  return res.text();
+  const collector = createPingCollector({ startedAtMs, closedAtMs });
+  let bytes = 0;
+  if (res.body) {
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        reader.cancel().catch(() => {});
+        return { tooLong: true, bytes, placemarks: collector.finish().seen };
+      }
+      collector.push(decoder.decode(value, { stream: true }));
+    }
+    collector.push(decoder.decode());
+  }
+  const out = collector.finish();
+  return { ...out, bytes };
 }
 
 /** Most fixes a collected track keeps; beyond this the collector thins by stride doubling. */
@@ -154,7 +190,7 @@ export interface CollectedTrack {
   pings: KmlPing[];
   /** Device events `[t, text]`, sorted oldest-first, capped. */
   events: [number, string][];
-  /** In-window fixes with a valid time that the feed carried (before thinning). */
+  /** In-window fixes with a valid time and coordinates, distinct by time (before thinning); equals `parsePings` for the same feed. */
   seen: number;
   /** Number of fixes in `pings`. */
   kept: number;
@@ -263,24 +299,30 @@ export function createPingCollector(opts: {
   let stride = 1;
   let kept: KmlPing[] = [];
   const events: [number, string][] = [];
+  const seenTimes = new Set<number>();
+  const eventKeys = new Set<string>();
   let lastPing: KmlPing | null = null;
   let candidate: { block: string; t: number } | null = null;
 
   function handle(block: string): void {
     const t = placemarkTime(block);
     if (t === null || t < opts.startedAtMs || t > opts.closedAtMs) return;
+    const ev = fieldValue(block, "Event");
+    if (ev && ev !== ROUTINE_EVENT && events.length < maxEvents) {
+      const text = ev.split("").join("");
+      const evKey = `${t}|${text}`;
+      if (!eventKeys.has(evKey)) {
+        eventKeys.add(evKey);
+        events.push([t, text]);
+      }
+    }
+    // Only a placemark with coordinates is a fix; a repeated time counts once (first wins).
+    if (numberValue(block, "Latitude") === null || numberValue(block, "Longitude") === null) return;
+    if (seenTimes.has(t)) return;
+    seenTimes.add(t);
     const n = seen++;
     const lastT = candidate?.t ?? lastPing?.t ?? -Infinity;
-    if (
-      t >= lastT &&
-      numberValue(block, "Latitude") !== null &&
-      numberValue(block, "Longitude") !== null
-    ) {
-      candidate = { block, t };
-    }
-    const ev = fieldValue(block, "Event");
-    if (ev && ev !== ROUTINE_EVENT && events.length < maxEvents)
-      events.push([t, ev.split("").join("")]);
+    if (t >= lastT) candidate = { block, t };
     if (n % stride !== 0) return;
     const ping = parsePlacemark(block, t);
     if (!ping) return;

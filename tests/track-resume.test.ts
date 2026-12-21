@@ -11,7 +11,7 @@ import {
   readSessionStart,
   recordSessionStart,
   STOP_TRACK_LEASE_TTL_SECONDS,
-  TRACK_KML_MAX_BYTES,
+  TRACK_STREAM_MAX_BYTES,
   TRACK_RECORD_MAX_BYTES,
   storeTrackRecord,
 } from "../src/core/tracking.js";
@@ -22,6 +22,7 @@ import {
 } from "../src/core/track-notes.js";
 import { idempotencyKey, writeRecord } from "../src/core/idempotency.js";
 import { sendReply } from "../src/adapters/outbound/garmin-ipc-inbound.js";
+import { streamStub } from "./helpers/stream.js";
 import * as mapshareMod from "../src/adapters/location/mapshare.js";
 import * as narrativeMod from "../src/core/narrative.js";
 import * as publishMod from "../src/adapters/publish/github-pages.js";
@@ -98,7 +99,7 @@ const logged = (event: string) => lines.filter((l) => l.event === event);
 
 let env: Env;
 let deliver: ReturnType<typeof deliverer>;
-let fetchSpy: MockInstance<typeof mapshareMod.fetchMapShareKml>;
+let fetchSpy: MockInstance<typeof mapshareMod.streamMapShareTrack>;
 let narrativeSpy: MockInstance<typeof narrativeMod.generateTrackNarrative>;
 let publishSpy: MockInstance<typeof publishMod.publishTrackPost>;
 
@@ -151,7 +152,9 @@ beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(capture);
   env = makeTestEnv({ IMEI_ALLOWLIST: IMEI });
   deliver = deliverer(env);
-  fetchSpy = vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue(FIXTURE_KML);
+  fetchSpy = vi
+    .spyOn(mapshareMod, "streamMapShareTrack")
+    .mockImplementation(streamStub(FIXTURE_KML));
   vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
   vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
   narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
@@ -187,6 +190,7 @@ describe("field test replay (#350)", () => {
       expect.anything(),
       events[0].timeStamp,
       theStop.timeStamp,
+      expect.anything(),
     );
     expect(publishSpy).toHaveBeenCalledTimes(1);
     expect(narrativeSpy.mock.calls[0][0].notes?.map((n) => n.text)).toEqual([
@@ -236,13 +240,18 @@ describe("Stop splits an outing (#350)", () => {
     await deliver([start(T0)]);
     await deliver([start(T + 15_000)]);
     await deliver([stop(T)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T);
+    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T, expect.anything());
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
     expect(logged("track_stop_splits_outing")).toHaveLength(1);
     expect(logged("track_stop_closes_previous")).toHaveLength(0);
 
     await deliver([stop(T + 600_000)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T + 15_000, T + 600_000);
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      expect.anything(),
+      T + 15_000,
+      T + 600_000,
+      expect.anything(),
+    );
     expect(publishSpy).toHaveBeenCalledTimes(2);
   });
 
@@ -252,7 +261,7 @@ describe("Stop splits an outing (#350)", () => {
     await deliver([start(T + 15_000)]);
     await deliver([start(T + 30_000)]);
     await deliver([stop(T)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T);
+    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T, expect.anything());
     expect(await readSessionStart(env, IMEI)).toEqual({
       startedAt: T + 15_000,
       legStarts: [T + 30_000],
@@ -265,7 +274,7 @@ describe("Stop splits an outing (#350)", () => {
     await deliver([start(T)]);
     await deliver([stop(T)]);
     expect(publishSpy).toHaveBeenCalledTimes(1);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T);
+    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T, expect.anything());
     expect(await readSessionStart(env, IMEI)).toBeNull();
   });
 
@@ -309,7 +318,7 @@ describe("Stop splits an outing (#350)", () => {
   });
 
   test("a late Stop that is refused (no breadcrumbs) still splits; !note works for the next outing", async () => {
-    fetchSpy.mockResolvedValue(EMPTY_KML);
+    fetchSpy.mockImplementation(streamStub(EMPTY_KML));
     await deliver([start(T0)]);
     await deliver([start(T + 15_000)]);
     await deliver([stop(T)]);
@@ -320,7 +329,7 @@ describe("Stop splits an outing (#350)", () => {
   });
 
   test("a late Stop refused with one breadcrumb still splits", async () => {
-    fetchSpy.mockResolvedValue(ONE_PING_KML);
+    fetchSpy.mockImplementation(streamStub(ONE_PING_KML));
     await deliver([start(T0)]);
     await deliver([start(T + 15_000)]);
     await deliver([stop(T)]);
@@ -367,7 +376,7 @@ describe("retried Stops do not rewrite the record (#350)", () => {
     await deliver([start(T + 15_000)]);
     fetchSpy.mockRejectedValueOnce(new Error("mapshare down"));
     await expect(handleStopTrack(stop(T), env, "idem-350-stamped")).rejects.toThrow();
-    fetchSpy.mockResolvedValueOnce(EMPTY_KML);
+    fetchSpy.mockImplementationOnce(streamStub(EMPTY_KML));
     await deliver([stop(T + 600_000)]);
     const stamped = await readSessionStart(env, IMEI);
     expect(stamped).toEqual({ startedAt: T + 15_000, stoppedAt: T + 600_000 });
@@ -441,7 +450,12 @@ describe("stale reads (#347 case 2, #350)", () => {
     expect(await readOpenSessionStart(env, IMEI)).toBe(T + 15_000);
     await deliver([note(T + 30_000, "new outing")]);
     await deliver([stop(T + 600_000)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T + 15_000, T + 600_000);
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      expect.anything(),
+      T + 15_000,
+      T + 600_000,
+      expect.anything(),
+    );
     expect(narrativeSpy.mock.calls.at(-1)?.[0].notes?.map((n) => n.text)).toEqual(["new outing"]);
   });
 
@@ -536,13 +550,18 @@ describe("rebased-record edge cases (#350)", () => {
   });
 
   test("(c) a stamped record plus a later Stop still posts [startedAt, closedAt] (D15)", async () => {
-    fetchSpy.mockResolvedValueOnce(EMPTY_KML);
+    fetchSpy.mockImplementationOnce(streamStub(EMPTY_KML));
     await deliver([start(T0)]);
     await deliver([note(T - 120_000, "kept")]);
     await deliver([stop(T)]);
     expect(sentReplies().at(-1)).toMatch(/no breadcrumbs/);
     await deliver([stop(T + 300_000)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T + 300_000);
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      expect.anything(),
+      T0,
+      T + 300_000,
+      expect.anything(),
+    );
     expect(publishSpy).toHaveBeenCalledTimes(1);
     expect(narrativeSpy.mock.calls[0][0].notes?.map((n) => n.text)).toEqual(["kept"]);
   });
@@ -552,7 +571,7 @@ describe("legacy previousStartedAt records (#350)", () => {
   test("legacy {T+15, prev T0} + Stop at T closes [T0,T], logs closes_previous, leaves {T+15}", async () => {
     await seed({ startedAt: T + 15_000, previousStartedAt: T0 });
     await deliver([stop(T)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T);
+    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T, expect.anything());
     expect(logged("track_stop_closes_previous")).toHaveLength(1);
     expect(logged("track_stop_splits_outing")).toHaveLength(0);
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
@@ -561,14 +580,24 @@ describe("legacy previousStartedAt records (#350)", () => {
   test("legacy open record + Stop after its start posts [start, stop]", async () => {
     await seed({ startedAt: T + 15_000, previousStartedAt: T0 });
     await deliver([stop(T + 600_000)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T + 15_000, T + 600_000);
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      expect.anything(),
+      T + 15_000,
+      T + 600_000,
+      expect.anything(),
+    );
     expect(logged("track_stop_closes_previous")).toHaveLength(0);
   });
 
   test("legacy retired stamp + a later Stop posts [T0, stop] then clears", async () => {
     await seed({ startedAt: T, stoppedAt: T, previousStartedAt: T0 });
     await deliver([stop(T + 300_000)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T + 300_000);
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      expect.anything(),
+      T0,
+      T + 300_000,
+      expect.anything(),
+    );
     expect(logged("track_stop_closes_previous")).toHaveLength(1);
     expect(await readSessionStart(env, IMEI)).toBeNull();
   });
@@ -607,7 +636,7 @@ describe("legacy previousStartedAt records (#350)", () => {
       }),
     );
     await handleStopTrack(stop(T), env, "idem-350-old-window");
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T);
+    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T, expect.anything());
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
   });
 });
@@ -645,7 +674,7 @@ describe("review fixes (#350)", () => {
     await expect(handleStopTrack(stop(T), env, "idem-350-w1")).rejects.toThrow();
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
     await handleStopTrack(stop(T), env, "idem-350-w1");
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T);
+    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T, expect.anything());
     expect(publishSpy).toHaveBeenCalledTimes(1);
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
   });
@@ -657,7 +686,7 @@ describe("review fixes (#350)", () => {
     await expect(handleStopTrack(stop(T), env, "idem-350-w2")).rejects.toThrow();
     await env.TS_IDEMPOTENCY.delete("track_window:idem-350-w2");
     await handleStopTrack(stop(T), env, "idem-350-w2");
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T);
+    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T, expect.anything());
     expect(publishSpy).toHaveBeenCalledTimes(1);
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
   });
@@ -666,11 +695,16 @@ describe("review fixes (#350)", () => {
     await seed({ startedAt: T, previousStartedAt: T0 });
     expect((await recordSessionStart(env, IMEI, T + 60_000)).status).toBe("resumed");
     await deliver([stop(T)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T);
+    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T, expect.anything());
     expect(publishSpy).toHaveBeenCalledTimes(1);
     expect(await readOpenSessionStart(env, IMEI)).toBe(T + 60_000);
     await deliver([stop(T + 600_000)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T + 60_000, T + 600_000);
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      expect.anything(),
+      T + 60_000,
+      T + 600_000,
+      expect.anything(),
+    );
     expect(publishSpy).toHaveBeenCalledTimes(2);
   });
 
@@ -695,7 +729,7 @@ describe("review fixes (#350)", () => {
       `track_last_stop:${IMEI}`,
       JSON.stringify({ closedAt: T + 600_000, startedAt: T + 15_000 }),
     );
-    fetchSpy.mockResolvedValueOnce(EMPTY_KML);
+    fetchSpy.mockImplementationOnce(streamStub(EMPTY_KML));
     await handleStopTrack(stop(T), env, "idem-350-p3");
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
     expect(logged("track_session_changed_during_stop").length).toBeGreaterThan(0);
@@ -710,7 +744,12 @@ describe("review fixes (#350)", () => {
     expect(sentReplies().some((r) => /^Track posted: /.test(r))).toBe(true);
     expect(await readOpenSessionStart(env, IMEI)).toBe(T + 15_000);
     await deliver([stop(T + 600_000)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T + 15_000, T + 600_000);
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      expect.anything(),
+      T + 15_000,
+      T + 600_000,
+      expect.anything(),
+    );
   });
 
   test("6: the split write fails: the Stop still replies and a read still opens the next outing", async () => {
@@ -722,7 +761,12 @@ describe("review fixes (#350)", () => {
     expect(sentReplies().some((r) => /^Track posted: /.test(r))).toBe(true);
     expect(await readOpenSessionStart(env, IMEI)).toBe(T + 15_000);
     await deliver([stop(T + 600_000)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T + 15_000, T + 600_000);
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      expect.anything(),
+      T + 15_000,
+      T + 600_000,
+      expect.anything(),
+    );
   });
 
   test("6: the stamp write fails: the Stop still replies and the session reads as closed", async () => {
@@ -749,10 +793,15 @@ describe("review fixes (#350)", () => {
       }
     } as never);
     await deliver([stop(T)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T);
+    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T, expect.anything());
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
     await deliver([stop(T + 600_000)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T + 15_000, T + 600_000);
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      expect.anything(),
+      T + 15_000,
+      T + 600_000,
+      expect.anything(),
+    );
   });
 
   test("6: a Stop equal to the outing's first start, with later legs, retires nothing and keeps the legs", async () => {
@@ -792,7 +841,7 @@ const near = (sec: number): [number, number, number] => [sec, LAT + (sec > 0 ? 0
 
 describe("tiny trips (#350)", () => {
   async function stopWith(kml: string, ts = T): Promise<void> {
-    fetchSpy.mockResolvedValue(kml);
+    fetchSpy.mockImplementation(streamStub(kml));
     await deliver([stop(ts)]);
   }
 
@@ -866,7 +915,12 @@ describe("tiny trips (#350)", () => {
     expect(publishSpy).not.toHaveBeenCalled();
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
     await stopWith(kmlOf([near(0), near(600)]), T + 600_000);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T + 15_000, T + 600_000);
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      expect.anything(),
+      T + 15_000,
+      T + 600_000,
+      expect.anything(),
+    );
     expect(publishSpy).toHaveBeenCalledTimes(1);
   });
 });
@@ -924,8 +978,8 @@ describe("notes live across an overnight outing (#350)", () => {
   });
 });
 
-describe("KML size guard (#350)", () => {
-  const rec = (rawKml: string) => ({
+describe("track record (#361)", () => {
+  const rec = (extra: Record<string, unknown> = {}) => ({
     sessionId: "s1",
     imei: IMEI,
     startedAt: T0,
@@ -936,43 +990,49 @@ describe("KML size guard (#350)", () => {
     elevationGainM: 0,
     durationSeconds: 60,
     journalUrl: null,
-    rawKml,
+    points: [[T0, 34, -118, 10, 5, 90, 1]] as [
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+    ][],
+    events: [[T0, "Tracking turned on from device."]] as [number, string][],
+    ...extra,
   });
 
-  test("stores rawKml under the limit", async () => {
-    await storeTrackRecord(env, rec("<kml/>"));
+  test("stores points and events", async () => {
+    await storeTrackRecord(env, rec());
     const stored = JSON.parse((await env.TS_TRACKS.get(`track:${IMEI}:s1`)) as string);
-    expect(stored.rawKml).toBe("<kml/>");
-  });
-
-  test("omits rawKml above the limit and logs it", async () => {
-    const big = "x".repeat(TRACK_RECORD_MAX_BYTES + 1);
-    await storeTrackRecord(env, rec(big));
-    const stored = JSON.parse((await env.TS_TRACKS.get(`track:${IMEI}:s1`)) as string);
+    expect(stored.points).toHaveLength(1);
+    expect(stored.events).toEqual([[T0, "Tracking turned on from device."]]);
     expect(stored.rawKml).toBeUndefined();
+  });
+
+  test("drops points and events above the backstop and logs it", async () => {
+    const big = [[0, 0, 0, 0, 0, 0, 1]] as [
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+    ][];
+    const events: [number, string][] = [[0, "x".repeat(TRACK_RECORD_MAX_BYTES + 1)]];
+    await storeTrackRecord(env, rec({ points: big, events }));
+    const stored = JSON.parse((await env.TS_TRACKS.get(`track:${IMEI}:s1`)) as string);
+    expect(stored.points).toBeUndefined();
+    expect(stored.events).toBeUndefined();
     expect(stored.pingCount).toBe(2);
-    expect(logged("track_raw_kml_omitted")[0]).toMatchObject({
-      imei: IMEI,
-      sessionId: "s1",
-      rawKmlBytes: TRACK_RECORD_MAX_BYTES + 1,
-    });
-  });
-
-  test("measures UTF-8 bytes, not characters", async () => {
-    const wide = "é".repeat(TRACK_RECORD_MAX_BYTES / 2 + 1);
-    await storeTrackRecord(env, rec(wide));
-    const stored = JSON.parse((await env.TS_TRACKS.get(`track:${IMEI}:s1`)) as string);
-    expect(stored.rawKml).toBeUndefined();
+    expect(logged("track_points_omitted")).toHaveLength(1);
   });
 });
 
-describe("Stop Track KML 1 MiB guard (#350)", () => {
-  /** FIXTURE_KML padded with an XML comment to exactly `bytes` UTF-8 bytes. */
-  const sized = (bytes: number): string => {
-    const wrap = FIXTURE_KML.replace("</Document>", "<!----></Document>");
-    const pad = bytes - new TextEncoder().encode(wrap).length;
-    return FIXTURE_KML.replace("</Document>", `<!--${"x".repeat(pad)}--></Document>`);
-  };
+describe("Stop Track streamed feed (#361)", () => {
+  const tooLongReply = /^Track too long to post \(over \d+ points\)\. Nothing posted\./;
   /** Spy on idem writes; returns everything written so far, joined. */
   const idemWrites = (): (() => string) => {
     const realPut = env.TS_IDEMPOTENCY.put;
@@ -986,61 +1046,173 @@ describe("Stop Track KML 1 MiB guard (#350)", () => {
     } as never);
     return () => seen.join("\n");
   };
-  const tooLongReply = /^Track too long to post \(\d+ points\)\. Nothing posted\./;
+  /** The stored closed-session record (the one with a closeReason). */
+  const storedRecord = async (): Promise<
+    Record<string, unknown> & {
+      points: unknown[];
+      events: unknown[];
+      pingCount: number;
+      rawKml?: unknown;
+    }
+  > => {
+    const keys = await env.TS_TRACKS.list({ prefix: `track:${IMEI}:` });
+    for (const k of keys.keys) {
+      const v = JSON.parse((await env.TS_TRACKS.get(k.name)) as string);
+      if (v && typeof v === "object" && v.closeReason === "stop") return v;
+    }
+    throw new Error("no track record stored");
+  };
+  const overCeiling = {
+    tooLong: true as const,
+    bytes: TRACK_STREAM_MAX_BYTES + 1,
+    placemarks: 9000,
+  };
 
-  test("just over 1 MiB is refused with a short reply and a small checkpoint", async () => {
+  test("a new Stop posts, writes a track_points checkpoint and logs the collection", async () => {
     await deliver([start(T0)]);
-    fetchSpy.mockResolvedValue(sized(TRACK_KML_MAX_BYTES + 1));
+    const written = idemWrites();
+    await deliver([stop(T)]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy.mock.calls[0][3]).toBe(TRACK_STREAM_MAX_BYTES);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    const cp = written();
+    expect(cp).toContain('"track_points"');
+    expect(cp).toContain('"tuples":[[');
+    expect(cp).not.toContain('"track_kml"');
+    const l = logged("track_points_collected");
+    expect(l).toHaveLength(1);
+    expect(l[0]).toMatchObject({ level: "info", thinned: false });
+    expect(l[0].seen).toBe(l[0].kept);
+    expect(typeof l[0].bytes).toBe("number");
+    expect(JSON.stringify(l[0])).not.toMatch(/lat|lon/i);
+  });
+
+  test("the track record keeps points and events, not the raw KML", async () => {
+    await deliver([start(T0)]);
+    await deliver([stop(T)]);
+    const stored = await storedRecord();
+    expect(stored.rawKml).toBeUndefined();
+    expect(stored.points.length).toBe(stored.pingCount);
+    expect(Array.isArray(stored.events)).toBe(true);
+  });
+
+  test("a feed over the cap posts the real fix count; metrics use the kept fixes", async () => {
+    await deliver([start(T0)]);
+    const n = 5000;
+    const pings = Array.from({ length: n }, (_, i): [number, number, number] => [
+      i,
+      LAT + i * 1e-5,
+      LON,
+    ]);
+    fetchSpy.mockImplementation(streamStub(kmlOf(pings)));
+    await deliver([stop(Date.parse("2026-05-02T16:00:00Z") + (n + 60) * 1000)]);
+    const l = logged("track_points_collected")[0];
+    expect(l.seen).toBe(n);
+    expect(l.kept).toBeLessThanOrEqual(mapshareMod.TRACK_MAX_POINTS);
+    expect(l.thinned).toBe(true);
+    const arg = publishSpy.mock.calls[0][0];
+    expect(arg.metrics.pingCount).toBe(n);
+    const stored = await storedRecord();
+    expect(stored.pingCount).toBe(n);
+    expect(stored.points.length).toBeLessThanOrEqual(mapshareMod.TRACK_MAX_POINTS);
+  });
+
+  test("a retry after the checkpoint does not fetch again; after publish, does not publish again", async () => {
+    await deliver([start(T0)]);
+    narrativeSpy.mockRejectedValueOnce(new Error("llm down"));
+    await deliver([stop(T)]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(publishSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRejectedValue(new Error("must not refetch"));
+    await deliver([stop(T)]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    await deliver([stop(T)]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    expect(logged("track_points_collected")).toHaveLength(1);
+  });
+
+  test("over the byte ceiling: refusal reply, no post, small checkpoint", async () => {
+    await deliver([start(T0)]);
+    fetchSpy.mockResolvedValue(overCeiling);
     const written = idemWrites();
     const res = await deliver([stop(T)]);
     expect(res.status).toBe(200);
     expect(sentReplies()).toHaveLength(1);
     expect(sentReplies()[0]).toMatch(tooLongReply);
+    expect(sentReplies()[0]).toContain("(over 9000 points)");
     expect(sentReplies()[0].length).toBeLessThanOrEqual(160);
     const l = logged("track_too_long");
     expect(l).toHaveLength(1);
     expect(l[0]).toMatchObject({
       level: "warn",
       imei: IMEI,
-      kmlBytes: TRACK_KML_MAX_BYTES + 1,
+      kmlBytes: TRACK_STREAM_MAX_BYTES + 1,
+      placemarks: 9000,
     });
-    expect(typeof l[0].idemKey).toBe("string");
-    expect(typeof l[0].placemarks).toBe("number");
-    expect(l[0].placemarks).toBeGreaterThan(0);
     expect(publishSpy).not.toHaveBeenCalled();
     expect(narrativeSpy).not.toHaveBeenCalled();
     expect(geocodeMod.reverseGeocode).not.toHaveBeenCalled();
-    expect(weatherMod.currentWeather).not.toHaveBeenCalled();
     const cp = written();
     expect(cp).toContain('"tooLong":true');
     expect(cp).toContain('"skipped":"too_long"');
-    expect(cp).not.toContain("xxxxxxxxxx");
     expect(cp.length).toBeLessThan(3000);
   });
 
-  test("exactly 1 MiB still posts", async () => {
+  test("a read error mid-stream leaves no checkpoint; the retry fetches again", async () => {
     await deliver([start(T0)]);
-    fetchSpy.mockResolvedValue(sized(TRACK_KML_MAX_BYTES));
+    fetchSpy.mockRejectedValueOnce(new Error("stream reset"));
+    const written = idemWrites();
     await deliver([stop(T)]);
+    expect(written()).not.toContain("track_points");
+    expect(publishSpy).not.toHaveBeenCalled();
+    await deliver([stop(T)]);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(publishSpy).toHaveBeenCalledTimes(1);
-    expect(logged("track_too_long")).toHaveLength(0);
+    expect(logged("track_points_collected")).toHaveLength(1);
   });
 
-  test("a retry replays the marker: no second fetch, same single refusal", async () => {
+  test("an old track_kml string plus a completed track_publish replays the success: no fetch, no second publish", async () => {
     await deliver([start(T0)]);
-    fetchSpy.mockResolvedValue(sized(TRACK_KML_MAX_BYTES + 1));
+    const key = await idempotencyKey(stop(T));
+    await writeRecord(env, key, {
+      status: "processing",
+      receivedAt: Date.now(),
+      completedOps: ["track_kml", "track_narrative", "track_ledger", "track_publish"],
+      opResults: {
+        track_kml: FIXTURE_KML,
+        track_narrative: {
+          title: "t",
+          haiku: "a\nb\nc",
+          body: "b",
+          usage: { prompt_tokens: 1, completion_tokens: 1 },
+        },
+        track_ledger: null,
+        track_publish: POSTED,
+      },
+    });
+    fetchSpy.mockRejectedValue(new Error("must not refetch"));
+    await deliver([stop(T)]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(publishSpy).not.toHaveBeenCalled();
+    expect(sentReplies()[0]).toContain("Track posted:");
+  });
+
+  test("a retry replays the tooLong marker: no second fetch, same single refusal", async () => {
+    await deliver([start(T0)]);
+    fetchSpy.mockResolvedValue(overCeiling);
     await deliver([stop(T)]);
     await deliver([stop(T)]);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(publishSpy).not.toHaveBeenCalled();
-    expect(sentReplies().filter((r) => tooLongReply.test(r)).length).toBeGreaterThanOrEqual(1);
     expect(new Set(sentReplies()).size).toBe(1);
   });
 
   test("a late Stop refused as too long still splits the next outing; !note works", async () => {
     await deliver([start(T0)]);
     await deliver([start(T + 15_000)]);
-    fetchSpy.mockResolvedValue(sized(TRACK_KML_MAX_BYTES + 1));
+    fetchSpy.mockResolvedValue(overCeiling);
     await deliver([stop(T)]);
     expect(publishSpy).not.toHaveBeenCalled();
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
@@ -1048,7 +1220,7 @@ describe("Stop Track KML 1 MiB guard (#350)", () => {
     expect((await readTrackNotes(env, IMEI)).notes.map((n) => n.text)).toContain("next one");
   });
 
-  test("an old-format checkpoint (plain KML string) still parses and posts", async () => {
+  test("an old track_kml string checkpoint still parses and posts, with no fetch", async () => {
     await deliver([start(T0)]);
     const key = await idempotencyKey(stop(T));
     await writeRecord(env, key, {
@@ -1062,6 +1234,26 @@ describe("Stop Track KML 1 MiB guard (#350)", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(publishSpy).toHaveBeenCalledTimes(1);
     expect(logged("track_too_long")).toHaveLength(0);
+    const stored = await storedRecord();
+    expect(stored.points.length).toBeGreaterThan(0);
+    expect(stored.events).toEqual([]);
+  });
+
+  test("an old track_kml tooLong marker replays its refusal with no fetch", async () => {
+    await deliver([start(T0)]);
+    const key = await idempotencyKey(stop(T));
+    await writeRecord(env, key, {
+      status: "processing",
+      receivedAt: Date.now(),
+      completedOps: ["track_kml"],
+      opResults: { track_kml: { tooLong: true, bytes: 2_000_000, placemarks: 800 } },
+    });
+    fetchSpy.mockRejectedValue(new Error("must not refetch"));
+    await deliver([stop(T)]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(sentReplies()[0]).toMatch(tooLongReply);
+    expect(sentReplies()[0]).toContain("(over 800 points)");
+    expect(publishSpy).not.toHaveBeenCalled();
   });
 });
 
@@ -1075,7 +1267,7 @@ describe("Codex findings (#350)", () => {
     vi.setSystemTime(T0 + H);
     await deliver([start(T0 + H)]);
     vi.setSystemTime(T0 + 3 * H);
-    fetchSpy.mockResolvedValue(FIXTURE_KML);
+    fetchSpy.mockImplementation(streamStub(FIXTURE_KML));
     const put = vi.spyOn(env.TS_TRACKS, "put");
     await deliver([stop(T0 + 30 * 60_000)]);
     const call = put.mock.calls.find(

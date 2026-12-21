@@ -48,6 +48,22 @@ describe("createPingCollector", () => {
     expect(collect(kml, [1, 7, 64, 4096]).pings).toEqual(expected);
   });
 
+  test("seen counts distinct in-window fixes with coordinates, like parsePings (#361)", () => {
+    const noCoords = pm(T0 + 5000).replace(/<Data name="Latitude">[\s\S]*?<\/Data>/, "");
+    const parts = [pm(T0), pm(T0 + 1000), pm(T0 + 1000), noCoords, pm(T0 + 2000), pm(T0 + 999999)];
+    const text = feed(parts);
+    const win = { startedAtMs: T0, closedAtMs: T0 + 10000 };
+    const out = collect(text, [4096], win);
+    expect(out.seen).toBe(3);
+    expect(out.kept).toBe(3);
+    const expected = new Set(
+      parsePings(text)
+        .filter((p) => p.t >= win.startedAtMs && p.t <= win.closedAtMs)
+        .map((p) => p.t),
+    );
+    expect(out.seen).toBe(expected.size);
+  });
+
   test("long synthetic feed is thinned within cap, keeps last, sorted, unique", () => {
     const parts: string[] = [];
     for (let i = 0; i < 5760; i++) parts.push(pm(T0 + i * 30000));

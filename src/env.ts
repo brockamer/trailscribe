@@ -162,7 +162,7 @@ export const EnvSchema = z.object({
   MAPSHARE_KEY: z.string().min(1),
   // MapShare access code (Basic Auth password). Empty string allowed for
   // unprotected feeds; non-empty value triggers `Authorization: Basic` header
-  // construction in fetchMapShareKml. Set via Garmin Explore portal → MapShare
+  // construction in feedRequest (mapshare.ts). Set via Garmin Explore portal → MapShare
   // → Access Code.
   MAPSHARE_PASSWORD: z.string(),
 });

@@ -22,6 +22,7 @@ import { makeApp } from "../src/app.js";
 import { publishTrackPost } from "../src/adapters/publish/github-pages.js";
 import { sendReply } from "../src/adapters/outbound/garmin-ipc-inbound.js";
 import { monthlyTotals } from "../src/core/ledger.js";
+import { streamPings, streamStub } from "./helpers/stream.js";
 import * as mapshareMod from "../src/adapters/location/mapshare.js";
 import * as narrativeMod from "../src/core/narrative.js";
 import * as publishMod from "../src/adapters/publish/github-pages.js";
@@ -206,7 +207,8 @@ describe("storeTrackRecord", () => {
       elevationGainM: 40,
       durationSeconds: 3600,
       journalUrl: "https://brockamer.github.io/trailscribe-journal/2026/05/02/x.html",
-      rawKml: "<kml/>",
+      points: [[1730000000000, 34, -118, 10, 5, 90, 1]],
+      events: [[1730000100000, "Tracking turned on from device."]],
     };
     await storeTrackRecord(env, record);
     const raw = await env.TS_TRACKS.get("track:300052030374220:deadbeef", "json");
@@ -562,7 +564,9 @@ describe("session start window (#175 follow-up)", () => {
   test("Stop Track uses recordSessionStart's timestamp as d1 instead of the 12h lookback", async () => {
     const env = makeTestEnv();
     const { recordSessionStart } = await import("../src/core/tracking.js");
-    const fetchMock = vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue(FIXTURE_KML_E2E);
+    const fetchMock = vi
+      .spyOn(mapshareMod, "streamMapShareTrack")
+      .mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
     vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
@@ -587,7 +591,7 @@ describe("session start window (#175 follow-up)", () => {
       "idem-window-1",
     );
 
-    // fetchMapShareKml(env, startedAtMs, closedAtMs) — 4-min window, NOT a 12h lookback.
+    // streamMapShareTrack(env, startedAtMs, closedAtMs) — 4-min window, NOT a 12h lookback.
     const callArgs = fetchMock.mock.calls[0];
     expect(callArgs[1]).toBe(startedAt);
     expect(callArgs[2]).toBe(closedAt);
@@ -596,7 +600,7 @@ describe("session start window (#175 follow-up)", () => {
   test("Stop Track without a recorded start refuses to publish (no lookback fallback)", async () => {
     vi.mocked(sendReply).mockClear();
     const env = makeTestEnv();
-    const mapshareSpy = vi.spyOn(mapshareMod, "fetchMapShareKml");
+    const mapshareSpy = vi.spyOn(mapshareMod, "streamMapShareTrack");
     const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative");
     const publishSpy = vi.spyOn(publishMod, "publishTrackPost");
 
@@ -619,7 +623,7 @@ describe("session start window (#175 follow-up)", () => {
   test("Stop Track clears the start record so the next Stop without a fresh Start uses fallback", async () => {
     const env = makeTestEnv();
     const { recordSessionStart, readSessionStart } = await import("../src/core/tracking.js");
-    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue(FIXTURE_KML_E2E);
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
     vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
@@ -678,12 +682,13 @@ describe("handleStopTrack — end to end", () => {
       courseDeg: 0,
       validFix: true,
     });
-    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue("<kml/>");
-    vi.spyOn(mapshareMod, "parsePings").mockReturnValue([
-      ping("2026-09-12T12:01:00Z", 34.0, 0),
-      ping("2026-09-12T12:03:00Z", 34.0002545, 3),
-      ping("2026-09-12T12:16:00Z", 34.000509, 3),
-    ]);
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(
+      streamPings([
+        ping("2026-09-12T12:01:00Z", 34.0, 0),
+        ping("2026-09-12T12:03:00Z", 34.0002545, 3),
+        ping("2026-09-12T12:16:00Z", 34.000509, 3),
+      ]),
+    );
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
     vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Fog, 15°C");
     const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
@@ -725,12 +730,13 @@ describe("handleStopTrack — end to end", () => {
       courseDeg: 0,
       validFix: true,
     });
-    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue("<kml/>");
-    vi.spyOn(mapshareMod, "parsePings").mockReturnValue([
-      ping("2026-09-12T12:01:00Z", 34.0, 0),
-      ping("2026-09-12T12:03:00Z", 34.0002545, 3),
-      ping("2026-09-12T12:16:00Z", 34.000509, 3),
-    ]);
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(
+      streamPings([
+        ping("2026-09-12T12:01:00Z", 34.0, 0),
+        ping("2026-09-12T12:03:00Z", 34.0002545, 3),
+        ping("2026-09-12T12:16:00Z", 34.000509, 3),
+      ]),
+    );
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
     vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Fog, 15°C");
     const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
@@ -772,12 +778,13 @@ describe("handleStopTrack — end to end", () => {
       courseDeg: 0,
       validFix: true,
     });
-    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue("<kml/>");
-    vi.spyOn(mapshareMod, "parsePings").mockReturnValue([
-      ping("2026-09-12T12:01:00Z", 34.0, 0),
-      ping("2026-09-12T12:03:00Z", 34.0002545, 3),
-      ping("2026-09-12T12:16:00Z", 34.000509, 3),
-    ]);
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(
+      streamPings([
+        ping("2026-09-12T12:01:00Z", 34.0, 0),
+        ping("2026-09-12T12:03:00Z", 34.0002545, 3),
+        ping("2026-09-12T12:16:00Z", 34.000509, 3),
+      ]),
+    );
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
     vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Fog, 15°C");
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
@@ -810,7 +817,7 @@ describe("handleStopTrack — end to end", () => {
   test("fetches KML, generates narrative, publishes, replies, persists record", async () => {
     const env = makeTestEnv();
     await seedSessionStart(env, "300052030374220", Date.parse("2026-05-02T15:51:30Z"));
-    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue(FIXTURE_KML_E2E);
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode")
       .mockResolvedValueOnce("Avalon, CA") // start
       .mockResolvedValueOnce("Avalon, CA"); // end
@@ -875,7 +882,7 @@ describe("handleStopTrack — end to end", () => {
     const env = makeTestEnv();
     const closedAt = Date.now();
     await seedSessionStart(env, "300052030374220", closedAt - 5 * 60 * 1000);
-    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue("<kml/>");
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub("<kml/>"));
     const publishSpy = vi.spyOn(publishMod, "publishTrackPost");
 
     await handleStopTrack(
@@ -911,7 +918,7 @@ describe("handleStopTrack — end to end", () => {
   </ExtendedData>
 </Placemark></Document></kml>`;
 
-    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue(singlePingKml);
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(singlePingKml));
     const publishSpy = vi.spyOn(publishMod, "publishTrackPost");
     const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative");
 
@@ -937,7 +944,7 @@ describe("handleStopTrack — end to end", () => {
     // A 401 from the KML feed is what a stale MAPSHARE_PASSWORD looks like — the
     // likeliest failure right after replacing the device, since the slug and
     // access code are bound to the Garmin device/account.
-    vi.spyOn(mapshareMod, "fetchMapShareKml").mockRejectedValue(
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockRejectedValue(
       new Error("MapShare feed returned 401"),
     );
 
@@ -962,7 +969,7 @@ describe("handleStopTrack — end to end", () => {
   test("publish failure sends a visible error reply (device previously got nothing)", async () => {
     const env = makeTestEnv();
     await seedSessionStart(env, "300052030374220", Date.parse("2026-05-02T15:51:30Z"));
-    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue(FIXTURE_KML_E2E);
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
     vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
@@ -999,7 +1006,7 @@ describe("handleStopTrack — end to end", () => {
     const env = makeTestEnv();
     await seedSessionStart(env, "300052030374220", Date.parse("2026-05-02T15:51:30Z"));
     await recordTrackInterval(env, "300052030374220", 14400);
-    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue(FIXTURE_KML_E2E);
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
     vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
@@ -1036,7 +1043,7 @@ describe("handleStopTrack — end to end", () => {
   test("publish failure: if sendReply itself throws, the ORIGINAL publish error still propagates", async () => {
     const env = makeTestEnv();
     await seedSessionStart(env, "300052030374220", Date.parse("2026-05-02T15:51:30Z"));
-    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue(FIXTURE_KML_E2E);
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
     vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
@@ -1066,7 +1073,7 @@ describe("handleStopTrack — end to end", () => {
   test("inner-LLM checkpoint: narrative cached when publish fails, re-run avoids fresh LLM call (#172)", async () => {
     const env = makeTestEnv();
     await seedSessionStart(env, "300052030374220", Date.parse("2026-05-02T15:51:30Z"));
-    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue(FIXTURE_KML_E2E);
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
     vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
     const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
@@ -1131,7 +1138,7 @@ describe("handleStopTrack — end to end", () => {
     const closedAt = Date.now();
     await seedSessionStart(env, "300052030374220", closedAt - 5 * 60 * 1000);
     await recordTrackInterval(env, "300052030374220", 14400);
-    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue("<kml/>");
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub("<kml/>"));
 
     await handleStopTrack(
       { imei: "300052030374220", messageCode: 12, timeStamp: closedAt },
@@ -1163,7 +1170,7 @@ describe("handleStopTrack — end to end", () => {
     <Data name="Valid GPS Fix"><value>True</value></Data>
   </ExtendedData>
 </Placemark></Document></kml>`;
-    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue(singlePingKml);
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(singlePingKml));
 
     await handleStopTrack(
       { imei: "300052030374220", messageCode: 12, timeStamp: closedAt },
@@ -1193,7 +1200,7 @@ describe("handleStopTrack — end to end", () => {
   test("idempotent on replay: second handleStopTrack call short-circuits", async () => {
     const env = makeTestEnv();
     await seedSessionStart(env, "300052030374220", Date.parse("2026-05-02T15:51:30Z"));
-    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue(FIXTURE_KML_E2E);
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
     vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
@@ -1234,7 +1241,7 @@ const STOP_EVENT: GarminEvent = {
 /** Seed the session start and stub every external call on the happy path. */
 async function stubHappyPath(env: ReturnType<typeof makeTestEnv>) {
   await recordSessionStart(env, IMEI, Date.parse("2026-05-02T15:51:30Z"));
-  vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue(FIXTURE_KML_E2E);
+  vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
   vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
   vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
   const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
@@ -1300,8 +1307,8 @@ describe("handleStopTrack — failures around the publish (#219)", () => {
     const { publishSpy } = await stubHappyPath(env);
     // The replay's feed would fail (password changed, feed down). It must not be read.
     const fetchSpy = vi
-      .spyOn(mapshareMod, "fetchMapShareKml")
-      .mockResolvedValueOnce(FIXTURE_KML_E2E)
+      .spyOn(mapshareMod, "streamMapShareTrack")
+      .mockImplementationOnce(streamStub(FIXTURE_KML_E2E))
       .mockRejectedValue(new Error("MapShare 401"));
     vi.mocked(sendReply).mockRejectedValueOnce(new Error("network error: fetch failed"));
 
@@ -1455,7 +1462,7 @@ describe("Q6-A: Stop stamps the session stopped (#300)", () => {
   async function seedNoPings() {
     const env = makeTestEnv();
     await recordSessionStart(env, IMEI, S0);
-    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue("<kml/>");
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub("<kml/>"));
     return env;
   }
 
@@ -1491,9 +1498,9 @@ describe("Q6-A: Stop stamps the session stopped (#300)", () => {
     const env = makeTestEnv();
     await stubHappyPath(env);
     const fetchMock = vi
-      .spyOn(mapshareMod, "fetchMapShareKml")
+      .spyOn(mapshareMod, "streamMapShareTrack")
       .mockRejectedValueOnce(new Error("MapShare 401"))
-      .mockResolvedValue(FIXTURE_KML_E2E);
+      .mockImplementation(streamStub(FIXTURE_KML_E2E));
     await expect(handleStopTrack(STOP_EVENT, env, "idem-q6a-retry")).rejects.toThrow(/401/);
     await handleStopTrack(STOP_EVENT, env, "idem-q6a-retry");
     expect(fetchMock.mock.calls[1][1]).toBe(S0);
@@ -1502,9 +1509,9 @@ describe("Q6-A: Stop stamps the session stopped (#300)", () => {
   test("the stamp is written once across re-deliveries", async () => {
     const env = makeTestEnv();
     await stubHappyPath(env);
-    vi.spyOn(mapshareMod, "fetchMapShareKml")
+    vi.spyOn(mapshareMod, "streamMapShareTrack")
       .mockRejectedValueOnce(new Error("MapShare 401"))
-      .mockResolvedValue(FIXTURE_KML_E2E);
+      .mockImplementation(streamStub(FIXTURE_KML_E2E));
     const put = vi.spyOn(env.TS_TRACKS, "put");
     await expect(handleStopTrack(STOP_EVENT, env, "idem-q6a-once")).rejects.toThrow(/401/);
     await handleStopTrack(STOP_EVENT, env, "idem-q6a-once");
@@ -1644,7 +1651,7 @@ describe("handleStopTrack — track notes (#300)", () => {
   test("refused Stop (no pings) keeps the store", async () => {
     const env = makeTestEnv();
     await recordSessionStart(env, IMEI, S);
-    vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue("<kml/>");
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub("<kml/>"));
     const rec = {
       notes: [{ id: "n1", sentAt: S + 60_000, text: "kept" }],
       posts: [],
@@ -1659,7 +1666,7 @@ describe("handleStopTrack — track notes (#300)", () => {
     const { narrativeSpy, publishSpy } = await stubHappyPath(env);
     const real = mapshareMod.parsePings(FIXTURE_KML_E2E);
     const still = real.map((p) => ({ ...p, lat: real[0].lat, lon: real[0].lon }));
-    vi.spyOn(mapshareMod, "parsePings").mockReturnValue(still);
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamPings(still));
     await putJSON(env.TS_TRACKS, KEY, {
       notes: [],
       posts: [

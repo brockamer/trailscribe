@@ -69,6 +69,8 @@ export type OpName =
   // commit made a replay post the journal entry and record the spend again,
   // or re-read MapShare and send a false refusal for a live post.
   | "track_kml"
+  // Compact streamed fixes of a Stop Track (#361); replaces `track_kml` for new Stops.
+  | "track_points"
   | "track_ledger"
   | "track_publish"
   // Ledger writes are side effects too (#235 review): they were unguarded, so a
@@ -143,6 +145,22 @@ export async function isCheckpointDone(
 ): Promise<boolean> {
   const record = await readRecord(env, idemKey);
   return record?.completedOps?.includes(opName) ?? false;
+}
+
+/**
+ * Read-only: the cached result of a completed op, or `{ done: false }` when it has not completed.
+ * The value is whatever `withCheckpoint` stored (cast, not validated).
+ */
+export async function readCheckpoint<T>(
+  env: Env,
+  idemKey: string,
+  opName: OpName,
+): Promise<{ done: true; value: T } | { done: false }> {
+  const record = await readRecord(env, idemKey);
+  if (record?.completedOps?.includes(opName)) {
+    return { done: true, value: record.opResults?.[opName] as T };
+  }
+  return { done: false };
 }
 
 /**

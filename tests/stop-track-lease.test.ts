@@ -14,6 +14,7 @@ import {
   stopTrackLeaseKey,
 } from "../src/core/tracking.js";
 import { sendReply } from "../src/adapters/outbound/garmin-ipc-inbound.js";
+import { streamStub } from "./helpers/stream.js";
 import * as mapshareMod from "../src/adapters/location/mapshare.js";
 import * as narrativeMod from "../src/core/narrative.js";
 import * as publishMod from "../src/adapters/publish/github-pages.js";
@@ -69,7 +70,7 @@ const POSTED = {
 /** Seed the session start and stub every external call on the happy path. */
 async function stubHappyPath(env: Env) {
   await recordSessionStart(env, IMEI, Date.parse("2026-05-02T15:51:30Z"));
-  vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue(FIXTURE_KML);
+  vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML));
   vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
   vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
   const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({

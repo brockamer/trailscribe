@@ -75,8 +75,9 @@ case "$CODE_HTTP" in
   401|403)
     echo "[2/2] access code REJECTED (HTTP $CODE_HTTP)."
     echo "      The MAPSHARE_PASSWORD secret will fail the same way."
-    echo "      Fix: Garmin Explore -> MapShare -> Access Code, then:"
-    echo "        echo -n '<code>' | pnpm exec wrangler secret put MAPSHARE_PASSWORD --env production"
+    echo "      Fix: Garmin Explore -> MapShare -> Access Code, then type it at a silent prompt:"
+    echo "        read -rsp 'Access code: ' C; echo; printf '%s' \"\$C\" | pnpm exec wrangler secret put MAPSHARE_PASSWORD --env production; unset C"
+    echo "      (The code is never echoed and never lands in shell history.)"
     ;;
   *) echo "[2/2] unexpected HTTP $CODE_HTTP" ;;
 esac

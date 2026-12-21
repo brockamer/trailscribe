@@ -146,14 +146,36 @@ webhook side — the device-side share is redundant.
 
 ## 5. MapShare (optional)
 
-If you want MapShare links appended to position-bearing replies:
+If you want MapShare links appended to position-bearing replies, and for
+track posts (Mode B), which read the MapShare feed:
 
-1. Enable MapShare in your inReach account and set a public MapShare ID.
-2. Set `MAPSHARE_BASE` var in `wrangler.toml` (and per-env override) to
-   `https://share.garmin.com/<your_mapshare_id>`.
+1. Enable MapShare on the **device user's** account in Garmin Explore, set its
+   MapShare address, and accept the consent prompt.
+2. Set the `MAPSHARE_BASE` var in `wrangler.toml` (and each per-env override)
+   to the **host only**: `https://share.garmin.com`. No path.
+3. Set the `MAPSHARE_KEY` secret to the MapShare address (the slug, e.g.
+   `trailscribe`). Code appends it: `${MAPSHARE_BASE}/${MAPSHARE_KEY}` for page
+   links, `${MAPSHARE_BASE}/Feed/Share/${MAPSHARE_KEY}` for the KML feed.
+4. If the feed has an access code, set the `MAPSHARE_PASSWORD` secret to it.
+   Type it at a silent prompt so it never lands in shell history:
+
+   ```bash
+   read -rsp 'Access code: ' C; echo; printf '%s' "$C" | pnpm exec wrangler secret put MAPSHARE_PASSWORD --env production; unset C
+   ```
+
+5. Check slug and code from your laptop with `./scripts/check-mapshare.sh`.
 
 If `MAPSHARE_BASE` is empty, the link builder returns empty string and no
 MapShare URL is appended.
+
+What the feed's answers mean:
+
+- **HTTP 302 with the correct access code** (a wrong code gets 401): the
+  MapShare toggle is **off** on the device user's account. It is not a bad
+  secret. Turn it on in Garmin Explore -> MapShare and accept the consent
+  prompt.
+- **HTTP 200 with an empty feed:** the slug is unknown, so a stale
+  `MAPSHARE_KEY` looks like "no breadcrumbs", not an error.
 
 ## 6. Security checklist
 

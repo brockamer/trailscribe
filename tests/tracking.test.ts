@@ -118,8 +118,7 @@ describe("track_interval KV helpers (#201)", () => {
     expect(events[0].status.intervalChange).toBe(14400);
   });
 
-  // KV values are capped at 25 MB. A device that flaps its interval must not be
-  // able to grow this key without limit; the oldest snapshots are dropped.
+  // The reader returns the newest 25; older keys age out by their 7-day TTL.
   test("the history is bounded and keeps the most recent entries", async () => {
     const env = makeTestEnv();
     const imei = "300052030374220";
@@ -137,6 +136,105 @@ describe("track_interval KV helpers (#201)", () => {
     // Oldest five dropped, newest retained.
     expect(events[0].timeStamp).toBe(5);
     expect(events[24].timeStamp).toBe(29);
+  });
+
+  // #346: four deliveries in one second used to overwrite each other, because
+  // each request read the list, appended and wrote it back.
+  test("events recorded together are all kept (#346)", async () => {
+    const env = makeTestEnv();
+    const imei = "300052030374220";
+    const t = 1789214580000;
+    await Promise.all(
+      [0, 10, 11, 12].map((mc) =>
+        recordTrackEvent(env, imei, {
+          imei,
+          messageCode: mc,
+          timeStamp: t,
+          status: { mc },
+        } as unknown as GarminEvent),
+      ),
+    );
+    const events = await readTrackEvents(env, imei);
+    expect(events.map((e) => e.messageCode).sort((a, b) => a! - b!)).toEqual([0, 10, 11, 12]);
+  });
+
+  test("the webhook write is one put and no read (#346)", async () => {
+    const env = makeTestEnv();
+    const get = vi.spyOn(env.TS_TRACKS, "get");
+    const put = vi.spyOn(env.TS_TRACKS, "put");
+    await recordTrackEvent(env, "300052030374220", {
+      imei: "300052030374220",
+      messageCode: 11,
+      timeStamp: 1789214580000,
+      status: {},
+    } as unknown as GarminEvent);
+    expect(get).not.toHaveBeenCalled();
+    expect(put).toHaveBeenCalledTimes(1);
+    expect(put.mock.calls[0][0]).toBe("track_event:300052030374220:1789214580000:11");
+    // The TTL is the only bound on these keys.
+    expect(put.mock.calls[0][2]).toEqual({ expirationTtl: 7 * 24 * 3600 });
+  });
+
+  test("a re-delivery of the same event rewrites its key, not a copy (#346)", async () => {
+    const env = makeTestEnv();
+    const imei = "300052030374220";
+    for (const v of [1, 2]) {
+      await recordTrackEvent(env, imei, {
+        imei,
+        messageCode: 11,
+        timeStamp: 1789214580000,
+        status: { v },
+      } as unknown as GarminEvent);
+    }
+    const events = await readTrackEvents(env, imei);
+    expect(events).toHaveLength(1);
+    expect(events[0].status.v).toBe(2);
+  });
+
+  test("the reader pages past 1000 keys and returns the newest 25 by device time (#346)", async () => {
+    const env = makeTestEnv();
+    const imei = "300052030374220";
+    for (let i = 0; i < 1100; i++) {
+      await recordTrackEvent(env, imei, {
+        imei,
+        messageCode: 0,
+        timeStamp: 1789214580000 + i * 1000,
+        status: { i },
+      } as unknown as GarminEvent);
+    }
+    const events = await readTrackEvents(env, imei);
+    expect(events).toHaveLength(25);
+    expect(events[0].status.i).toBe(1075);
+    expect(events[24].status.i).toBe(1099);
+  });
+
+  test("a pre-#346 list is still read and merged by device time until it expires", async () => {
+    const env = makeTestEnv();
+    const imei = "300052030374220";
+    await env.TS_TRACKS.put(
+      `track_events:${imei}`,
+      JSON.stringify([{ at: 1, messageCode: 10, timeStamp: 1000, status: { old: true } }]),
+    );
+    await recordTrackEvent(env, imei, {
+      imei,
+      messageCode: 12,
+      timeStamp: 2000,
+      status: {},
+    } as unknown as GarminEvent);
+    const events = await readTrackEvents(env, imei);
+    expect(events.map((e) => e.messageCode)).toEqual([10, 12]);
+    expect(events[0].status.old).toBe(true);
+  });
+
+  test("another IMEI's events are not listed", async () => {
+    const env = makeTestEnv();
+    await recordTrackEvent(env, "300052030374220", {
+      imei: "300052030374220",
+      messageCode: 11,
+      timeStamp: 1,
+      status: {},
+    } as unknown as GarminEvent);
+    expect(await readTrackEvents(env, "300052030374221")).toEqual([]);
   });
 
   // Integration: the helper is worthless unless the webhook actually calls it.

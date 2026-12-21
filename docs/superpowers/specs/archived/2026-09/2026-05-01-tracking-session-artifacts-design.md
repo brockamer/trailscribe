@@ -534,7 +534,7 @@ Raw data behind §0. Kept for traceability when Garmin replies and we collapse t
 
 ### 13.1 What we observed across the 2026-05-02 PCH session
 
-Operator: Daniel Brock. Device: inReach Mini 3 Plus, IMEI `300052030374220`. Session ended 2026-05-02T16:26:42Z.
+Operator: the device user. Device: inReach Mini 3 Plus, IMEI `300052030374220`. Session ended 2026-05-02T16:26:42Z.
 
 - 1 × `messageCode: 12` (Stop Track) at the session-end timestamp
 - 0 × `messageCode: 0` (Position Report) for the entire session

@@ -1533,6 +1533,77 @@ it("a finish() that rejects for a non-terminal record does not reject alarm() (#
     spy.mockRestore();
   }
 });
+it("a claimed record whose finish() keeps rejecting backs off, then finishes once storage recovers (#388)", async () => {
+  const s = stub();
+  const t0 = Date.now();
+  await seed(s, {
+    ...record(),
+    stage: "dial_submitted",
+    step: "script",
+    claimed: true,
+    deadline: t0 - 60000,
+    reservation: 0,
+    generation: 0,
+    sid: undefined,
+    audioKey: undefined,
+  });
+  const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    const { alarm, start } = await runAlarm(s, async (i) => {
+      const o = i as Record<string, unknown>;
+      o.finish = async () => {
+        throw new Error("storage write failed");
+      };
+    });
+    // Overdue 60 s: retry in about 60 s, not 1 s.
+    expect(alarm!).toBeGreaterThan(start + 30000);
+    expect(alarm!).toBeLessThanOrEqual(start + 600000 + 5000);
+  } finally {
+    spy.mockRestore();
+  }
+  // Storage recovers: a normal alarm finishes the record.
+  await runAlarm(s, async (i) => {
+    delete (i as Record<string, unknown>).finish;
+  });
+  expect((await read(s))?.stage).toBe("terminal");
+});
+it("an unclaimed record whose run() and finish() keep rejecting backs off, then progresses on recovery (#388)", async () => {
+  const s = stub();
+  const t0 = Date.now();
+  await seed(s, {
+    ...record(),
+    stage: "admitted",
+    step: "preflight",
+    claimed: false,
+    deadline: t0 - 60000,
+    reservation: 0,
+    generation: 0,
+    sid: undefined,
+    audioKey: undefined,
+  });
+  const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    const { alarm, start } = await runAlarm(s, async (i) => {
+      const o = i as Record<string, unknown>;
+      o.run = async () => {
+        throw new Error("claim failed");
+      };
+      o.finish = async () => {
+        throw new Error("storage write failed");
+      };
+    });
+    expect(alarm!).toBeGreaterThan(start + 30000);
+    expect(alarm!).toBeLessThanOrEqual(start + 600000 + 5000);
+  } finally {
+    spy.mockRestore();
+  }
+  await runAlarm(s, async (i) => {
+    delete (i as Record<string, unknown>).run;
+    delete (i as Record<string, unknown>).finish;
+  });
+  const after = await read(s);
+  expect(after?.stage === "terminal" || after?.step !== "preflight" || after?.claimed).toBe(true);
+});
 /**
  * #367 — the production stop procedure sets CALL_ENABLED=false. A call that has
  * not been dialled yet must be refused with no provider request and no charge;

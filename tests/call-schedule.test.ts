@@ -27,9 +27,28 @@ function rec(extra: Partial<CallRecord> = {}): CallRecord {
   if (!("accounted" in extra)) r.accounted = usageTotals(r);
   return r;
 }
+describe("nextWake, unfinished claimed record (#388)", () => {
+  const live = (deadline: number) =>
+    rec({ stage: "active", step: "monitor", claimed: true, deadline });
+  it("wakes on time for a future deadline (a live call's monitor)", () => {
+    expect(nextWake(live(now + 30000), now)).toBe(now + 30000);
+  });
+  it("backs off a past deadline: 1 s, then as long as it has been overdue, capped", () => {
+    expect(nextWake(live(now - 1000), now)).toBe(now + 1000);
+    expect(nextWake(live(now - 8000), now)).toBe(now + 8000);
+    expect(nextWake(live(now - 3_600_000), now)).toBe(now + RETRY_MAX_MS);
+  });
+});
 describe("nextWake", () => {
   it("unclaimed non-terminal runs in 1 s", () => {
-    expect(nextWake(rec({ stage: "admitted", step: "script" }), now)).toBe(now + 1000);
+    expect(nextWake(rec({ stage: "admitted", step: "script", deadline: now + 30000 }), now)).toBe(
+      now + 1000,
+    );
+  });
+  it("unclaimed non-terminal past its deadline backs off, capped (#388)", () => {
+    const u = (deadline: number) => rec({ stage: "admitted", step: "script", deadline });
+    expect(nextWake(u(now - 8000), now)).toBe(now + 8000);
+    expect(nextWake(u(now - 3_600_000), now)).toBe(now + RETRY_MAX_MS);
   });
   it("claimed non-terminal wakes at its deadline", () => {
     const r = rec({ stage: "dial_submitted", claimed: true, deadline: now + 30000 });
@@ -111,7 +130,9 @@ describe("nextWake", () => {
     expect(
       nextWake(rec({ ...base, stage: "dial_submitted", claimed: true, deadline: now + 7000 }), now),
     ).toBe(now + 7000);
-    expect(nextWake(rec({ ...base, stage: "admitted", claimed: false }), now)).toBe(now + 1000);
+    expect(
+      nextWake(rec({ ...base, stage: "admitted", claimed: false, deadline: now + 30000 }), now),
+    ).toBe(now + 1000);
   });
   it("a past-due 7 d delete runs at once, then backs off up to 10 min (#377)", () => {
     const del = (receivedAt: number) => nextWake(rec({ receivedAt }), now);

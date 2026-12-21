@@ -12,14 +12,24 @@ export const RETRY_MAX_MS = 600000;
  * backoff needs no storage write and survives a fault that blocks writes. The
  * first attempt is never delayed, so the 24 h erasure still runs on time.
  * "Past due means it already ran" holds because alarm() runs every terminal
- * record's duties before it calls nextWake.
+ * record's duties, and normally every record past its deadline, before it calls
+ * nextWake. (A deadline that passes mid-pass, or a callback-set past deadline
+ * such as statusObservedAt + 30000, can reach due() harmlessly.)
  */
 function due(at: number, now: number): number {
   return at > now ? at : now + Math.min(now - at, RETRY_MAX_MS);
 }
 /** The earliest alarm time, in epoch ms, at which this record has work to do. Pure. */
 export function nextWake(r: CallRecord, now: number): number {
-  if (r.stage !== "terminal") return r.claimed ? r.deadline : now + 1000;
+  // A claimed record past its deadline should already have been finished by
+  // alarm(); it is still here because finish() kept rejecting (#388), so back off
+  // the same way. A future deadline (a live call's monitor) still wakes on time.
+  // An unclaimed record only stays past its deadline when run() keeps failing to
+  // claim: every healthy transition to unclaimed has deadline >= now and arms its
+  // own alarm at now + 1 s, and a successful run() re-claims and refreshes the
+  // deadline. A leftover FUTURE deadline (admit sets now + 30 s) stays at 1 s.
+  if (r.stage !== "terminal")
+    return r.claimed || r.deadline <= now ? due(r.deadline, now) : now + 1000;
   const finishedAt = r.terminalAt ?? r.receivedAt;
   const wakes: number[] = [];
   // The 7 d delete waits for the audio to be gone, so it is only a duty then.

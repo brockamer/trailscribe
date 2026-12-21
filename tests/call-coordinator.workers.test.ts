@@ -1,6 +1,6 @@
 import { sha256Hex } from "../src/core/idempotency.js";
 import { env, runInDurableObject, fetchMock } from "cloudflare:test";
-import { it, expect, afterEach } from "vitest";
+import { it, expect, afterEach, vi } from "vitest";
 import type { Env } from "../src/env.js";
 import type { CallRecord } from "../src/core/call/types.js";
 import type { CallCoordinator } from "../src/core/call/coordinator.js";
@@ -1351,4 +1351,56 @@ it("next deadline: sets no alarm when no records exist", async () => {
   const s = stub();
   const { alarm } = await runAlarm(s);
   expect(alarm).toBeNull();
+});
+/**
+ * #357 — with the cost suffix on, a failed ledger read must not withhold the
+ * call result. Before the fix the read threw out of cleanupAndReport, the
+ * record stayed unreported, and the alarm woke about once a second.
+ */
+async function reportWithSuffix(ledger: KVNamespace | "throws") {
+  const s = stub();
+  await seed(s, { ...settled({ imei: "123456789012345", reported: false }), outcome: "busy" });
+  const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    const result = await runAlarm(s, async (instance) => {
+      const owner = instance as unknown as { env: Env };
+      owner.env = {
+        ...owner.env,
+        APPEND_COST_SUFFIX: "true",
+        TS_LEDGER:
+          ledger === "throws"
+            ? ({
+                get: async () => {
+                  throw new Error("KV unavailable");
+                },
+              } as unknown as KVNamespace)
+            : ledger,
+      };
+    });
+    const lines = spy.mock.calls.map((c) => JSON.parse(String(c[0])) as Record<string, unknown>);
+    const sent = lines.find((l) => l.event === "ipc_inbound_dry_run");
+    return { ...result, lines, sent, r: await read(s) };
+  } finally {
+    spy.mockRestore();
+  }
+}
+it("a failed ledger read still sends the call result, without the suffix, and does not loop (#357)", async () => {
+  const { start, alarm, lines, sent, r } = await reportWithSuffix("throws");
+  expect(r?.reported).toBe(true);
+  expect(r?.replySent?.[0]).toBe(true);
+  expect(sent).toBeDefined();
+  expect(String((sent!.pages_text as string[]).join(""))).not.toMatch(/ · ~?\$\d/);
+  const warn = lines.find((l) => l.event === "cost_suffix_unavailable");
+  expect(warn).toMatchObject({ level: "warn", reason: "Error", source: "call" });
+  expect(lines.some((l) => l.event === "call_step_failed")).toBe(false);
+  // Reported records sleep until erasure, not the 1 s past-due floor.
+  expect(alarm === null || alarm >= start + 60000).toBe(true);
+});
+it("control: a working ledger read puts the cost suffix on the call result (#357)", async () => {
+  // The workers test config binds no TS_LEDGER; an empty rollup reads as $0.00.
+  const empty = { get: async () => null } as unknown as KVNamespace;
+  const { sent, lines, r } = await reportWithSuffix(empty);
+  expect(r?.reported).toBe(true);
+  expect(String((sent!.pages_text as string[]).join(""))).toMatch(/ · ~\$\d+\.\d\d/);
+  expect(lines.some((l) => l.event === "cost_suffix_unavailable")).toBe(false);
 });

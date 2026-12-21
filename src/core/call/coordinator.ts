@@ -798,9 +798,24 @@ export class CallCoordinator {
     if (!r.reported && r.imei) {
       let costUsdMtd: number | undefined;
       if (appendCostSuffix(this.env)) {
-        const ledger = await monthlyTotals(this.env);
-        const calls = await this.state.storage.get<CallTotals>("totals:" + ledger.period);
-        costUsdMtd = ledger.usd_cost + (calls?.estimateUsd ?? 0);
+        // The suffix is optional (#357): a failed read sends the result without
+        // it, as delivery.ts does. Thrown, it would leave the record unreported
+        // and the alarm retrying once a second. Error name only.
+        try {
+          const ledger = await monthlyTotals(this.env);
+          const calls = await this.state.storage.get<CallTotals>("totals:" + ledger.period);
+          costUsdMtd = ledger.usd_cost + (calls?.estimateUsd ?? 0);
+        } catch (e) {
+          console.log(
+            JSON.stringify({
+              event: "cost_suffix_unavailable",
+              level: "warn",
+              source: "call",
+              key: r.key,
+              reason: e instanceof Error ? e.name : "unknown",
+            }),
+          );
+        }
       }
       const pages = buildReply({
         body: formatCallOutcome(r),

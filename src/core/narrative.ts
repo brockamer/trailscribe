@@ -449,7 +449,12 @@ function buildTrackPrompt(input: TrackNarrativeInput): string {
   if (input.midpointPlace) lines.push(`Midpoint: ${input.midpointPlace}`);
   if (input.weatherSummary) lines.push(`Weather: ${input.weatherSummary}`);
   if (input.notes && input.notes.length > 0) {
-    lines.push("Notes the operator sent during the session:");
+    // Note times count from the start in clock time; say so when parked time is left out (#344).
+    lines.push(
+      parkedMinutes > 0
+        ? "Notes the operator sent during the session (minutes since the start, parked time included):"
+        : "Notes the operator sent during the session:",
+    );
     for (const n of input.notes) lines.push(`- ${n.minutesIn} min: ${n.text}`);
   }
   if (input.postTitles && input.postTitles.length > 0) {

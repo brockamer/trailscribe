@@ -387,7 +387,17 @@ describe("stationary classification (#222)", () => {
   });
 
   test("the parked session is not flagged as under-sampled", () => {
-    const a = samplingAssessment(PARKED_PINGS, computeMetrics(PARKED_PINGS));
+    // Every gap is parked (#344), so there is no moving time to imply distance.
+    const m = computeMetrics(PARKED_PINGS);
+    expect(m.movingSeconds).toBe(0);
+    const a = samplingAssessment(PARKED_PINGS, m);
+    expect(a.undersampled).toBe(false);
+  });
+
+  test("at rest is enough on its own: gaps under the parked floor are still not flagged", () => {
+    // The same fixes 14 min apart: no gap is parked, ratio and gap both clear their bars.
+    const pings = PARKED_PINGS.map((p, i) => ({ ...p, t: i * 840 * 1000 }));
+    const a = samplingAssessment(pings, computeMetrics(pings));
     expect(a.speedRatio).toBeGreaterThan(UNDERSAMPLED_SPEED_RATIO);
     expect(a.maxGapSeconds).toBeGreaterThan(UNDERSAMPLED_MIN_GAP_S);
     expect(a.undersampled).toBe(false);
@@ -444,6 +454,15 @@ describe("movingSeconds (#344)", () => {
     expect(movingSeconds(pings)).toBe(600);
   });
 
+  test("a parked gap that ends on the moving fix of the drive-off is excluded", () => {
+    // Recorded shape (#339 audit): at rest, 194 min, then the next fix already at 43 km/h, 0.33 km away.
+    expect(movingSeconds([fix(0, 0, 0), fix(194 * 60, 0.33, 43)])).toBe(0);
+  });
+
+  test("a parked gap that starts on a fix still rolling in is excluded", () => {
+    expect(movingSeconds([fix(0, 0, 3), fix(3600, 0.05, 0)])).toBe(0);
+  });
+
   test("a short stop under the parked-gap floor still counts", () => {
     const gap = PARKED_GAP_S - 60;
     expect(movingSeconds([fix(0, 0, 0), fix(gap, 0, 0)])).toBe(gap);
@@ -454,8 +473,15 @@ describe("movingSeconds (#344)", () => {
     expect(movingSeconds([fix(0, 0, 5), fix(3600, 4, 0)])).toBe(3600);
   });
 
-  test("a long gap that ends moving counts, as an unrecorded loop does", () => {
+  test("a long gap moving at both ends counts, as an unrecorded loop does", () => {
     expect(movingSeconds([fix(0, 0, 5), fix(3600, 0.1, 5)])).toBe(3600);
+  });
+
+  test("a parked gap does not make the track look under-sampled", () => {
+    // A sparse drive with 6 min gaps, then 4 h parked: the largest gap reported is the drive's.
+    const pings = [fix(0, 0, 30), fix(360, 3, 30), fix(720, 6, 0), fix(720 + 4 * 3600, 6.01, 0)];
+    const s = samplingAssessment(pings, computeMetrics(pings));
+    expect(s.maxGapSeconds).toBe(360);
   });
 
   test("fewer than two fixes have no moving time", () => {

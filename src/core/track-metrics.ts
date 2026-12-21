@@ -239,27 +239,36 @@ export const PARKED_GAP_KM = 0.5;
  * Time spent moving: the sum of the gaps between consecutive fixes, without the
  * gaps where the device sat parked (#344).
  *
- * A gap is parked when all three hold: it lasts at least {@link PARKED_GAP_S},
- * its two fixes are less than {@link PARKED_GAP_KM} apart, and the fix that ends
- * it reports less than {@link MOVING_KMH}. The last condition keeps an
- * unrecorded loop that returns near its start counted as moving, because the
- * device is still moving when the next fix arrives. Thinned fixes (#361) and
- * sparse intervals keep their gaps as long as the ground covered or the end
- * speed says the device moved.
+ * See {@link isParkedGap} for which gaps are parked.
  */
 export function movingSeconds(pings: KmlPing[]): number {
   let ms = 0;
   for (let i = 1; i < pings.length; i++) {
-    const a = pings[i - 1];
-    const b = pings[i];
-    const gap = b.t - a.t;
-    const parked =
-      gap >= PARKED_GAP_S * 1000 &&
-      haversineKm(a.lat, a.lon, b.lat, b.lon) < PARKED_GAP_KM &&
-      b.velocityKmh < MOVING_KMH;
-    if (!parked) ms += gap;
+    if (!isParkedGap(pings[i - 1], pings[i])) ms += pings[i].t - pings[i - 1].t;
   }
   return Math.round(ms / 1000);
+}
+
+/**
+ * True when the device sat parked between two consecutive fixes (#344): the gap
+ * lasts at least {@link PARKED_GAP_S}, the fixes are less than
+ * {@link PARKED_GAP_KM} apart, and at least one of them reports less than
+ * {@link MOVING_KMH}.
+ *
+ * Either end at rest is enough. Recorded parked blocks (#339 audit) start on a
+ * fix at rest and often end on the fix sent as the car moves off, already at
+ * speed; requiring the end at rest kept a 3 h lunch stop in the trip.
+ * Accepted cost: on a sparse interval, a loop that starts from a stop and
+ * returns within 0.5 km between two fixes counts as parked. Thinned fixes
+ * (#361) are about 2 min apart at the 16 MiB ceiling, so they never reach the
+ * gap floor.
+ */
+export function isParkedGap(a: KmlPing, b: KmlPing): boolean {
+  return (
+    b.t - a.t >= PARKED_GAP_S * 1000 &&
+    haversineKm(a.lat, a.lon, b.lat, b.lon) < PARKED_GAP_KM &&
+    (a.velocityKmh < MOVING_KMH || b.velocityKmh < MOVING_KMH)
+  );
 }
 
 export interface TrackMetrics {
@@ -331,7 +340,7 @@ export interface SamplingAssessment {
   speedRatio: number;
   /** Distance implied by the device's reported speeds over the moving time (#344). */
   estimatedDistanceKm: number;
-  /** Longest gap between consecutive fixes, in seconds. */
+  /** Longest gap between consecutive fixes, in seconds; parked gaps (#344) are not counted. */
   maxGapSeconds: number;
 }
 
@@ -354,6 +363,8 @@ export function samplingAssessment(
 ): SamplingAssessment {
   let maxGapSeconds = 0;
   for (let i = 1; i < pings.length; i++) {
+    // A parked gap is a stop, not a recording gap (#344).
+    if (isParkedGap(pings[i - 1], pings[i])) continue;
     maxGapSeconds = Math.max(maxGapSeconds, Math.round((pings[i].t - pings[i - 1].t) / 1000));
   }
   // Moving time, not the span (#344): parked hours times the average speed imply ground nobody covered.

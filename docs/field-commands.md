@@ -41,7 +41,7 @@ The journal repository and its GitHub Pages site are public. Every post TrailScr
 
 Not covered by the setting:
 
-- Track posts also publish `start_place` / `end_place`, start time, moving time, distance and elevation gain. Moving time leaves out time parked with tracking on: a gap of 15 minutes or more between fixes that covers under 0.5 km and ends at rest.
+- Track posts also publish `start_place` / `end_place`, start time, moving time, distance and elevation gain. Moving time leaves out time parked with tracking on: a gap of 15 minutes or more between fixes that covers under 0.5 km, with the device at rest at one end of it.
 - Device replies, `!where`, and `!share` / `!blast` emails carry exact coordinates in their Maps links. They go to you or to recipients you chose, not to the public site.
 - Posts published before 2026-09-24 carry full six-decimal coordinates. A later redaction commit does not remove them from the repository history.
 

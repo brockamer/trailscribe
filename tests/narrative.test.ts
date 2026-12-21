@@ -779,6 +779,16 @@ describe("generateTrackNarrative — operator notes (#300)", () => {
     );
   });
 
+  test("parked time: note times are labelled as clock minutes since the start (#344)", async () => {
+    const { user } = await trackPrompts({
+      metrics: { ...metrics, durationSeconds: 1980 + 8 * 3600, movingSeconds: 1980 },
+      notes: [{ minutesIn: 300, text: "back at the car" }],
+    });
+    expect(user).toContain(
+      "Notes the operator sent during the session (minutes since the start, parked time included):\n- 300 min: back at the car",
+    );
+  });
+
   test("notes and post titles: appended blocks + WITH_NOTES system prompt", async () => {
     const { sys, user } = await trackPrompts({
       notes: [

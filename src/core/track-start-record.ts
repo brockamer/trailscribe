@@ -16,11 +16,6 @@ export interface TrackStartRecord {
   legStarts?: number[];
   /** Q6-A stamp; stamped records never carry legStarts. */
   stoppedAt?: number;
-  /**
-   * The open session this Start replaced (#342). Read only, never newly written.
-   * LEGACY(#350): remove 24 h after deploy
-   */
-  previousStartedAt?: number;
 }
 
 /** Result of rebasing a record past a cutoff. */
@@ -69,7 +64,7 @@ export function withLegStart(
  * before the cutoff belong to a closed outing. A stamped record is always
  * `closed`. Unstamped: nothing removed (or no cutoff) is `open` unchanged; some
  * remaining makes the first of them `startedAt`; none left is `closed` with the
- * raw record. `previousStartedAt` is never touched; callers carry it.
+ * raw record.
  */
 export function rebaseStartRecord(rec: TrackStartRecord, cutoff: number | undefined): RebasedStart {
   if (rec.stoppedAt !== undefined) return { kind: "closed", record: rec };
@@ -81,7 +76,7 @@ export function rebaseStartRecord(rec: TrackStartRecord, cutoff: number | undefi
 
 /**
  * The record holding only the starts strictly after `cutoff`, or null when none.
- * Keeps `previousStartedAt`; never carries a stamp. Idempotent on an already
+ * Never carries a stamp. Idempotent on an already
  * split record.
  */
 export function startsAfter(rec: TrackStartRecord, cutoff: number): TrackStartRecord | null {
@@ -89,7 +84,6 @@ export function startsAfter(rec: TrackStartRecord, cutoff: number): TrackStartRe
   if (remain.length === 0) return null;
   const next: TrackStartRecord = { startedAt: remain[0] };
   if (remain.length > 1) next.legStarts = remain.slice(1);
-  if (rec.previousStartedAt !== undefined) next.previousStartedAt = rec.previousStartedAt;
   return next;
 }
 
@@ -100,7 +94,6 @@ export function sameStartRecord(a: TrackStartRecord, b: TrackStartRecord): boole
   return (
     a.startedAt === b.startedAt &&
     a.stoppedAt === b.stoppedAt &&
-    a.previousStartedAt === b.previousStartedAt &&
     la.length === lb.length &&
     la.every((x, i) => x === lb[i])
   );

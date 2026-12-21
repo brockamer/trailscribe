@@ -34,7 +34,7 @@ import { buildReply, SMS_MAX } from "./reply.js";
 import { recordTransaction } from "./ledger.js";
 import { log } from "../adapters/logging/worker-logs.js";
 import { reverseGeocode } from "../adapters/location/geocode.js";
-import { currentWeather } from "../adapters/location/weather.js";
+import { currentWeatherDetail } from "../adapters/location/weather.js";
 import { kmToMi, mToFt } from "./units.js";
 import {
   appendTrackPost,
@@ -1103,12 +1103,15 @@ export async function handleStopTrack(
     const [startSettled, endSettled, weatherSettled] = await Promise.allSettled([
       reverseGeocode(startPing.lat, startPing.lon, env),
       reverseGeocode(endPing.lat, endPing.lon, env),
-      currentWeather(midPing.lat, midPing.lon, env),
+      currentWeatherDetail(midPing.lat, midPing.lon, env),
     ]);
 
     const startPlace = startSettled.status === "fulfilled" ? startSettled.value : undefined;
     const endPlace = endSettled.status === "fulfilled" ? endSettled.value : undefined;
-    const weather = weatherSettled.status === "fulfilled" ? weatherSettled.value : undefined;
+    const weatherDetail = weatherSettled.status === "fulfilled" ? weatherSettled.value : undefined;
+    const weather = weatherDetail?.text;
+    // Dates the post by the local day (#345); absent when the weather call failed.
+    const utcOffsetSeconds = weatherDetail?.civil?.utcOffsetSeconds;
 
     if (startSettled.status === "rejected") {
       log({
@@ -1190,6 +1193,7 @@ export async function handleStopTrack(
           startPlace: typeof startPlace === "string" ? startPlace : undefined,
           endPlace: typeof endPlace === "string" ? endPlace : undefined,
           weather: typeof weather === "string" ? weather : undefined,
+          utcOffsetSeconds,
           env,
           posts: outing.posts,
         }),

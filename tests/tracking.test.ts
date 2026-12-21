@@ -568,7 +568,7 @@ describe("session start window (#175 follow-up)", () => {
       .spyOn(mapshareMod, "streamMapShareTrack")
       .mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "x",
       haiku: "a\nb\nc",
@@ -625,7 +625,7 @@ describe("session start window (#175 follow-up)", () => {
     const { recordSessionStart, readSessionStart } = await import("../src/core/tracking.js");
     vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "x",
       haiku: "a\nb\nc",
@@ -690,7 +690,7 @@ describe("handleStopTrack — end to end", () => {
       ]),
     );
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Fog, 15°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Fog, 15°C" });
     const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "Fog",
       haiku: "a\nb\nc",
@@ -716,6 +716,53 @@ describe("handleStopTrack — end to end", () => {
     expect(reply.length).toBeLessThanOrEqual(160);
   });
 
+  test("the weather call's UTC offset reaches the track publish (#345)", async () => {
+    const env = makeTestEnv();
+    const imei = "300052030374220";
+    await seedSessionStart(env, imei, Date.parse("2026-09-12T12:01:00Z"));
+    const ping = (iso: string, lat: number, velocityKmh: number) => ({
+      t: Date.parse(iso),
+      lat,
+      lon: -118.0,
+      alt: 10,
+      velocityKmh,
+      courseDeg: 0,
+      validFix: true,
+    });
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(
+      streamPings([
+        ping("2026-09-12T12:01:00Z", 34.0, 4),
+        ping("2026-09-12T12:03:00Z", 34.002, 4),
+        ping("2026-09-12T12:05:00Z", 34.004, 4),
+      ]),
+    );
+    vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({
+      text: "Fog, 15°C",
+      civil: { utcOffsetSeconds: -25200 },
+    });
+    vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
+      title: "Fog",
+      haiku: "a\nb\nc",
+      body: "B",
+      usage: { prompt_tokens: 100, completion_tokens: 50 },
+    });
+    const publishSpy = vi.spyOn(publishMod, "publishTrackPost").mockResolvedValue({
+      url: "https://example.test/fog",
+      path: "_posts/fog.md",
+      sha: "abc",
+    });
+
+    await handleStopTrack(
+      { imei, messageCode: 12, timeStamp: Date.parse("2026-09-12T12:05:00Z") },
+      env,
+      "idem-offset",
+    );
+
+    expect(publishSpy.mock.calls[0][0].utcOffsetSeconds).toBe(-25200);
+    expect(publishSpy.mock.calls[0][0].weather).toBe("Fog, 15°C");
+  });
+
   test("handleStopTrack passes its watch to generateTrackNarrative", async () => {
     const env = makeTestEnv();
     const imei = "300052030374220";
@@ -738,7 +785,7 @@ describe("handleStopTrack — end to end", () => {
       ]),
     );
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Fog, 15°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Fog, 15°C" });
     const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "Fog",
       haiku: "a\nb\nc",
@@ -786,7 +833,7 @@ describe("handleStopTrack — end to end", () => {
       ]),
     );
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Fog, 15°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Fog, 15°C" });
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "Alpenglow over the Sawtooth crest after a long, cold climb!",
       haiku: "a\nb\nc",
@@ -821,7 +868,7 @@ describe("handleStopTrack — end to end", () => {
     vi.spyOn(geocodeMod, "reverseGeocode")
       .mockResolvedValueOnce("Avalon, CA") // start
       .mockResolvedValueOnce("Avalon, CA"); // end
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
     const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "PCH and back",
       haiku: "a\nb\nc",
@@ -971,7 +1018,7 @@ describe("handleStopTrack — end to end", () => {
     await seedSessionStart(env, "300052030374220", Date.parse("2026-05-02T15:51:30Z"));
     vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "PCH and back",
       haiku: "a\nb\nc",
@@ -1008,7 +1055,7 @@ describe("handleStopTrack — end to end", () => {
     await recordTrackInterval(env, "300052030374220", 14400);
     vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "PCH and back",
       haiku: "a\nb\nc",
@@ -1045,7 +1092,7 @@ describe("handleStopTrack — end to end", () => {
     await seedSessionStart(env, "300052030374220", Date.parse("2026-05-02T15:51:30Z"));
     vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "PCH and back",
       haiku: "a\nb\nc",
@@ -1075,7 +1122,7 @@ describe("handleStopTrack — end to end", () => {
     await seedSessionStart(env, "300052030374220", Date.parse("2026-05-02T15:51:30Z"));
     vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
     const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "PCH and back",
       haiku: "a\nb\nc",
@@ -1202,7 +1249,7 @@ describe("handleStopTrack — end to end", () => {
     await seedSessionStart(env, "300052030374220", Date.parse("2026-05-02T15:51:30Z"));
     vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "x",
       haiku: "a\nb\nc",
@@ -1243,7 +1290,7 @@ async function stubHappyPath(env: ReturnType<typeof makeTestEnv>) {
   await recordSessionStart(env, IMEI, Date.parse("2026-05-02T15:51:30Z"));
   vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
   vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-  vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+  vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
   const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
     title: "PCH and back",
     haiku: "a\nb\nc",

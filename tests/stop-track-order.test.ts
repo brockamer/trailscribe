@@ -107,7 +107,7 @@ beforeEach(() => {
     .spyOn(mapshareMod, "streamMapShareTrack")
     .mockImplementation(streamStub(FIXTURE_KML));
   vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-  vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+  vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
   narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
     title: "PCH and back",
     haiku: "a\nb\nc",

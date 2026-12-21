@@ -161,6 +161,7 @@ export async function handlePost(cmd: PostCommand, ctx: HandlePostContext): Prom
         lon,
         placeName,
         weather,
+        utcOffsetSeconds: civil?.utcOffsetSeconds,
         env,
       }),
     );

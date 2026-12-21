@@ -16,6 +16,7 @@ import {
 import { IDEMPOTENCY_TTL_SECONDS } from "../src/core/idempotency.js";
 import { readTrackNotes } from "../src/core/track-notes.js";
 import { sendReply } from "../src/adapters/outbound/garmin-ipc-inbound.js";
+import { streamStub } from "./helpers/stream.js";
 import * as mapshareMod from "../src/adapters/location/mapshare.js";
 import * as narrativeMod from "../src/core/narrative.js";
 import * as publishMod from "../src/adapters/publish/github-pages.js";
@@ -81,7 +82,7 @@ const logged = (event: string) => lines.filter((l) => l.event === event);
 
 let env: Env;
 let deliver: ReturnType<typeof deliverer>;
-let fetchSpy: MockInstance<typeof mapshareMod.fetchMapShareKml>;
+let fetchSpy: MockInstance<typeof mapshareMod.streamMapShareTrack>;
 let narrativeSpy: MockInstance<typeof narrativeMod.generateTrackNarrative>;
 let publishSpy: MockInstance<typeof publishMod.publishTrackPost>;
 
@@ -102,7 +103,9 @@ beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(capture);
   env = makeTestEnv({ IMEI_ALLOWLIST: IMEI });
   deliver = deliverer(env);
-  fetchSpy = vi.spyOn(mapshareMod, "fetchMapShareKml").mockResolvedValue(FIXTURE_KML);
+  fetchSpy = vi
+    .spyOn(mapshareMod, "streamMapShareTrack")
+    .mockImplementation(streamStub(FIXTURE_KML));
   vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
   vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
   narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
@@ -124,7 +127,7 @@ describe("Stop and Start out of order (#342)", () => {
     await deliver([start(T + 15_000)]);
     await deliver([stop(T)]);
 
-    expect(fetchSpy).toHaveBeenCalledWith(expect.anything(), T0, T);
+    expect(fetchSpy).toHaveBeenCalledWith(expect.anything(), T0, T, expect.anything());
     expect(publishSpy).toHaveBeenCalledTimes(1);
     expect(sentReplies()).toHaveLength(1);
     expect(sentReplies()[0]).toMatch(/^Track posted: /);
@@ -184,7 +187,7 @@ describe("Stop and Start out of order (#342)", () => {
     await deliver([start(T)]);
     await deliver([stop(T)]);
 
-    expect(fetchSpy).toHaveBeenCalledWith(expect.anything(), T0, T);
+    expect(fetchSpy).toHaveBeenCalledWith(expect.anything(), T0, T, expect.anything());
     expect(narrativeSpy.mock.calls[0][0].notes?.map((n: { text: string }) => n.text)).toEqual([
       "last stretch",
     ]);
@@ -196,7 +199,7 @@ describe("Stop and Start out of order (#342)", () => {
   });
 
   test("identical timestamp, Stop first and it refused: the same-timestamp Start is ignored", async () => {
-    fetchSpy.mockResolvedValue(EMPTY_KML);
+    fetchSpy.mockImplementation(streamStub(EMPTY_KML));
     await deliver([start(T0)]);
     await deliver([stop(T)]);
     expect(sentReplies()[0]).toMatch(/no breadcrumbs/);
@@ -295,7 +298,7 @@ describe("Stop and Start out of order (#342)", () => {
     await recordSessionStart(env, IMEI, T + 15_000);
     await handleStopTrack(stop(T), env, "idem-342-retry");
 
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T);
+    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T, expect.anything());
     expect(logged("track_stop_stale")).toHaveLength(0);
     expect(publishSpy).toHaveBeenCalledTimes(1);
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
@@ -369,7 +372,7 @@ describe("Stop window storage and cleanup (#342 review)", () => {
     let putsAtFetch = -1;
     fetchSpy.mockImplementation(async () => {
       putsAtFetch = idemPuts.filter((k) => k.startsWith("idem:")).length;
-      return FIXTURE_KML;
+      return streamStub(FIXTURE_KML)(env, 0, Number.MAX_SAFE_INTEGER, 1e9);
     });
     await deliver([stop(T)]);
     // Only the webhook's own seed write precedes the fetch (KV allows about one
@@ -378,7 +381,7 @@ describe("Stop window storage and cleanup (#342 review)", () => {
   });
 
   test("a Stop that retires the spurious Start and is refused keeps the lower bound for a later Stop", async () => {
-    fetchSpy.mockResolvedValueOnce(EMPTY_KML);
+    fetchSpy.mockImplementationOnce(streamStub(EMPTY_KML));
     await deliver([start(T0)]);
     await deliver([start(T)]);
     await deliver([stop(T)]);
@@ -386,7 +389,7 @@ describe("Stop window storage and cleanup (#342 review)", () => {
     expect(await readOpenSessionStart(env, IMEI)).toBeNull();
 
     await deliver([stop(T - 60_000)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T - 60_000);
+    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T - 60_000, expect.anything());
     expect(publishSpy).toHaveBeenCalledTimes(1);
   });
 
@@ -456,7 +459,7 @@ describe("Stop and Start out of order: final batch (#342)", () => {
   }
 
   test("A: the stamp write fails and the Stop is refused; the tombstone still keeps the session closed", async () => {
-    fetchSpy.mockResolvedValue(EMPTY_KML);
+    fetchSpy.mockImplementation(streamStub(EMPTY_KML));
     await deliver([start(T0)]);
     await deliver([start(T)]);
     const realPut = env.TS_TRACKS.put;
@@ -517,11 +520,16 @@ describe("Stop and Start out of order: final batch (#342)", () => {
     await deliver([start(T0)]);
     await deliver([note(T - 120_000, "old")]);
     await deliver([start(T)]);
-    fetchSpy.mockResolvedValueOnce(EMPTY_KML);
+    fetchSpy.mockImplementationOnce(streamStub(EMPTY_KML));
     await deliver([stop(T)]);
     expect(sentReplies().at(-1)).toMatch(/no breadcrumbs/);
     await deliver([stop(T + 300_000)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T + 300_000);
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      expect.anything(),
+      T0,
+      T + 300_000,
+      expect.anything(),
+    );
     expect(publishSpy).toHaveBeenCalledTimes(1);
     expect(narrativeSpy.mock.calls[0][0].notes?.map((n) => n.text)).toEqual(["old"]);
   });
@@ -530,7 +538,7 @@ describe("Stop and Start out of order: final batch (#342)", () => {
     await deliver([start(T0)]);
     await deliver([note(T - 120_000, "old")]);
     await deliver([start(T)]);
-    fetchSpy.mockResolvedValueOnce(EMPTY_KML);
+    fetchSpy.mockImplementationOnce(streamStub(EMPTY_KML));
     await deliver([stop(T)]);
     await deliver([stop(T + 300_000)]);
     expect(publishSpy).toHaveBeenCalledTimes(1);

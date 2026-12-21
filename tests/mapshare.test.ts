@@ -1,7 +1,11 @@
 import { describe, test, expect, vi, beforeEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { parsePings, fetchMapShareKml, MapShareError } from "../src/adapters/location/mapshare.js";
+import {
+  parsePings,
+  streamMapShareTrack,
+  MapShareError,
+} from "../src/adapters/location/mapshare.js";
 import { makeTestEnv } from "./helpers/env.js";
 
 const FIXTURE_PATH = resolve(__dirname, "fixtures/mapshare/pch-2026-05-02.kml");
@@ -67,20 +71,46 @@ describe("parsePings — PCH 2026-05-02 fixture", () => {
   });
 });
 
-describe("fetchMapShareKml", () => {
+function streamOf(chunks: Uint8Array[], onCancel?: () => void): Response {
+  let i = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(c) {
+      if (i < chunks.length) c.enqueue(chunks[i++]);
+      else c.close();
+    },
+    cancel() {
+      onCancel?.();
+    },
+  });
+  return new Response(body, { status: 200 });
+}
+const enc = new TextEncoder();
+const WIDE = { start: 0, end: Date.parse("2030-01-01T00:00:00Z") };
+const mark = (when: string, lat: number, extra = "") => `<Placemark>
+  <TimeStamp><when>${when}</when></TimeStamp>
+  <ExtendedData>
+    <Data name="Latitude"><value>${lat}</value></Data>
+    <Data name="Longitude"><value>-118.5</value></Data>
+    <Data name="Event"><value>${extra || "Tracking message received."}</value></Data>
+  </ExtendedData>
+</Placemark>`;
+
+describe("streamMapShareTrack", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
   });
+  const MAX = 1 << 30;
 
   test("composes the URL from MAPSHARE_BASE + MAPSHARE_KEY + ISO timestamps", async () => {
     const env = makeTestEnv();
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValue(new Response("<kml/>", { status: 200 }));
-    await fetchMapShareKml(
+    await streamMapShareTrack(
       env,
       Date.parse("2026-05-02T15:00:00Z"),
       Date.parse("2026-05-02T17:00:00Z"),
+      MAX,
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const calledUrl = fetchMock.mock.calls[0][0] as string;
@@ -88,30 +118,83 @@ describe("fetchMapShareKml", () => {
       "https://share.garmin.com/Feed/Share/trailscribe?d1=2026-05-02T15:00:00.000Z&d2=2026-05-02T17:00:00.000Z",
     );
     // Regression for #177: MAPSHARE_BASE must not include the per-tenant slug.
-    // PR #167 set it to "share.garmin.com/trailscribe" which produced
-    // ".../trailscribe/Feed/Share/trailscribe" — Garmin returned 404.
     expect(calledUrl).not.toMatch(/\/trailscribe\/Feed\/Share\/trailscribe/);
   });
 
-  test("returns the response body on 200", async () => {
+  test("collects fixes from the streamed body and reports raw bytes", async () => {
     const env = makeTestEnv();
-    const expectedBody = "<kml>payload</kml>";
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(expectedBody, { status: 200 }));
-    const body = await fetchMapShareKml(env, 0, 1);
-    expect(body).toBe(expectedBody);
+    const kml = `<kml><Document>${mark("2026-05-02T16:00:00Z", 34.1)}${mark("2026-05-02T16:01:00Z", 34.2)}</Document></kml>`;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(kml, { status: 200 }));
+    const out = await streamMapShareTrack(env, WIDE.start, WIDE.end, MAX);
+    if ("tooLong" in out) throw new Error("unexpected tooLong");
+    expect(out.pings.map((p) => p.lat)).toEqual([34.1, 34.2]);
+    expect(out.seen).toBe(2);
+    expect(out.bytes).toBe(enc.encode(kml).length);
+  });
+
+  test("a multi-byte character split across chunks decodes correctly", async () => {
+    const env = makeTestEnv();
+    const kml = `<kml><Document>${mark("2026-05-02T16:00:00Z", 34.1, "Tracking turned on — café 🏔")}${mark("2026-05-02T16:01:00Z", 34.2)}</Document></kml>`;
+    const bytes = enc.encode(kml);
+    // One-byte chunks split every multi-byte character.
+    const chunks = Array.from(bytes, (b) => Uint8Array.of(b));
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(streamOf(chunks));
+    const out = await streamMapShareTrack(env, WIDE.start, WIDE.end, MAX);
+    if ("tooLong" in out) throw new Error("unexpected tooLong");
+    expect(out.events).toEqual([
+      [Date.parse("2026-05-02T16:00:00Z"), "Tracking turned on — café 🏔"],
+    ]);
+    expect(out.bytes).toBe(bytes.length);
+  });
+
+  test("over maxBytes: reader cancelled, tooLong marker returned", async () => {
+    const env = makeTestEnv();
+    const m = enc.encode(mark("2026-05-02T16:00:00Z", 34.1));
+    const cancel = vi.fn();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(streamOf([m, m, m, m, m], cancel));
+    const out = await streamMapShareTrack(env, WIDE.start, WIDE.end, m.length * 2 + 1);
+    expect(out).toMatchObject({ tooLong: true, bytes: m.length * 3 });
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  test("a cancel that rejects still returns the tooLong marker", async () => {
+    const env = makeTestEnv();
+    const m = enc.encode(mark("2026-05-02T16:00:00Z", 34.1));
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      streamOf([m, m, m], () => {
+        throw new Error("cancel failed");
+      }),
+    );
+    const out = await streamMapShareTrack(env, WIDE.start, WIDE.end, m.length);
+    expect(out).toMatchObject({ tooLong: true });
+  });
+
+  test("exactly maxBytes is not too long", async () => {
+    const env = makeTestEnv();
+    const m = enc.encode(mark("2026-05-02T16:00:00Z", 34.1));
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(streamOf([m, m]));
+    const out = await streamMapShareTrack(env, WIDE.start, WIDE.end, m.length * 2);
+    expect("tooLong" in out).toBe(false);
+  });
+
+  test("a null body is an empty feed", async () => {
+    const env = makeTestEnv();
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 200 }));
+    const out = await streamMapShareTrack(env, WIDE.start, WIDE.end, MAX);
+    expect(out).toMatchObject({ pings: [], events: [], seen: 0, kept: 0, bytes: 0 });
   });
 
   test("throws MapShareError on non-200 status", async () => {
     const env = makeTestEnv();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("not found", { status: 404 }));
-    await expect(fetchMapShareKml(env, 0, 1)).rejects.toBeInstanceOf(MapShareError);
+    await expect(streamMapShareTrack(env, 0, 1, MAX)).rejects.toBeInstanceOf(MapShareError);
   });
 
   test("MapShareError exposes status code", async () => {
     const env = makeTestEnv();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("server error", { status: 503 }));
     try {
-      await fetchMapShareKml(env, 0, 1);
+      await streamMapShareTrack(env, 0, 1, MAX);
       expect.fail("should have thrown");
     } catch (e) {
       expect(e).toBeInstanceOf(MapShareError);
@@ -124,7 +207,7 @@ describe("fetchMapShareKml", () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValue(new Response("<kml/>", { status: 200 }));
-    await fetchMapShareKml(env, 0, 1);
+    await streamMapShareTrack(env, 0, 1, MAX);
     const headers = (fetchMock.mock.calls[0][1] as RequestInit).headers as
       | Record<string, string>
       | undefined;
@@ -137,7 +220,7 @@ describe("fetchMapShareKml", () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockResolvedValue(new Response("<kml/>", { status: 200 }));
-    await fetchMapShareKml(env, 0, 1);
+    await streamMapShareTrack(env, 0, 1, MAX);
     const headers = (fetchMock.mock.calls[0][1] as RequestInit).headers as Record<string, string>;
     // Basic <base64(":headquarters")> = Basic OmhlYWRxdWFydGVycw==
     expect(headers.Authorization).toBe(`Basic ${btoa(":headquarters")}`);

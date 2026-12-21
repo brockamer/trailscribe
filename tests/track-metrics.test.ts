@@ -283,6 +283,12 @@ describe("samplingAssessment (#230)", () => {
     expect(a.maxGapSeconds).toBe(780);
   });
 
+  test("thinned fixes are never flagged, even in the under-sampled shape (#361)", () => {
+    const m = computeMetrics(FOG_LOOP_PINGS);
+    expect(samplingAssessment(FOG_LOOP_PINGS, m, true).undersampled).toBe(false);
+    expect(samplingAssessment(FOG_LOOP_PINGS, m, false).undersampled).toBe(true);
+  });
+
   test("dense PCH fixture is not flagged", () => {
     const pings = parsePings(FIXTURE_KML);
     expect(samplingAssessment(pings, computeMetrics(pings)).undersampled).toBe(false);

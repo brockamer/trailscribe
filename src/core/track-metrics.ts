@@ -301,7 +301,11 @@ export interface SamplingAssessment {
  * flagged. A session at rest ({@link isAtRest}) is never flagged either: one
  * pickup ping on a parked device otherwise implies kilometres (#222).
  */
-export function samplingAssessment(pings: KmlPing[], metrics: TrackMetrics): SamplingAssessment {
+export function samplingAssessment(
+  pings: KmlPing[],
+  metrics: TrackMetrics,
+  thinned = false,
+): SamplingAssessment {
   let maxGapSeconds = 0;
   for (let i = 1; i < pings.length; i++) {
     maxGapSeconds = Math.max(maxGapSeconds, Math.round((pings[i].t - pings[i - 1].t) / 1000));
@@ -313,7 +317,9 @@ export function samplingAssessment(pings: KmlPing[], metrics: TrackMetrics): Sam
       : estimatedDistanceKm > 0
         ? Infinity
         : 0;
+  // Thinned fixes (#361) are gappy by construction, so they say nothing about the device's sampling.
   const undersampled =
+    !thinned &&
     !isAtRest(pings) &&
     estimatedDistanceKm >= STATIONARY_KM &&
     speedRatio >= UNDERSAMPLED_SPEED_RATIO &&

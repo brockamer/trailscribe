@@ -77,7 +77,7 @@ If Garmin delivers the same Stop Track again, TrailScribe resumes from the step 
 - Limits per outing: 24 notes (each cut to 160 characters) and 24 linked posts.
 - One post per outing, even across car restarts. A Start Track while a track is open, less than 24 hours after the previous Start, counts as the same outing, so the legs before and after the restart end up in one post. After 24 hours with no new Start, the open track lapses and gets no post.
 - A Start and Stop under 2 minutes at one spot gets "too brief". Nothing is posted.
-- A very long outing (more than about 16 hours of moving at 2-minute tracking, or about 4 hours at 30 seconds) gets "Track too long to post". Nothing is posted. This keeps the service inside its free computing limit; a later change will post long outings again.
+- Long outings post: a track is thinned to at most 2,000 points, and the post shows the real point count. Only a very large feed (over 16 MiB, about 62 hours at 30-second tracking) gets "Track too long to post (over N points)". Nothing is posted then.
 - A restart keeps your notes alive. Notes from every leg reach the post.
 - A session is open from Start Track until Stop Track runs. After any Stop Track for the open outing, even one that answered "no breadcrumbs", "too brief" or an error, `!note` answers `No open track; note not saved. Use !drop for a private note.` until the next Start Track. A note sent before Start Track gets the same reply.
 - `!note` makes no LLM call. It writes a zero-cost ledger entry under `note`.

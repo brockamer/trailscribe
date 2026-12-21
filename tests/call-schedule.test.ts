@@ -67,7 +67,7 @@ describe("nextWake", () => {
     const r = rec({ imei: "123456789012345" });
     expect(nextWake(r, now)).toBe(r.receivedAt + DAY);
   });
-  it("price check due wakes at max(priceCheckAt, now)", () => {
+  it("price check wakes at priceCheckAt, or backs off once past due", () => {
     expect(nextWake(rec({ sid: "CA1", priceCheckAt: now + 5000 }), now)).toBe(now + 5000);
     // Past due: it ran and failed to move priceCheckAt, so it backs off (#373).
     expect(nextWake(rec({ sid: "CA1", priceCheckAt: now - 5000 }), now)).toBe(now + 5000);

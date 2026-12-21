@@ -10,6 +10,8 @@ export const RETRY_MAX_MS = 600000;
  * overdue, capped: about 1 s, 2 s, 4 s ... 10 min. Derived, not stored, so the
  * backoff needs no storage write and survives a fault that blocks writes. The
  * first attempt is never delayed, so the 24 h erasure still runs on time.
+ * "Past due means it already ran" holds because alarm() runs every terminal
+ * record's duties before it calls nextWake.
  */
 function due(at: number, now: number): number {
   return at > now ? at : now + Math.min(now - at, RETRY_MAX_MS);

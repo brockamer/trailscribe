@@ -1466,3 +1466,84 @@ it("a failing closing accounting pass does not reject alarm() or drop the next a
     spy.mockRestore();
   }
 });
+/**
+ * #367 — the production stop procedure sets CALL_ENABLED=false. A call that has
+ * not been dialled yet must be refused with no provider request and no charge;
+ * one already dialled must still finish and report.
+ */
+async function withCallsOff<T>(s: DurableObjectStub, fn: () => Promise<T>) {
+  await runInDurableObject(s, async (instance) => {
+    const owner = instance as unknown as { env: Env };
+    owner.env = { ...owner.env, CALL_ENABLED: "false" };
+  });
+  const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    const result = await fn();
+    const sent = spy.mock.calls
+      .map((c) => JSON.parse(String(c[0])) as Record<string, unknown>)
+      .filter((l) => l.event === "ipc_inbound_dry_run");
+    return { result, sent };
+  } finally {
+    spy.mockRestore();
+  }
+}
+const twice = (s: DurableObjectStub) =>
+  runInDurableObject(s, async (instance) => {
+    // First wake moves the call to terminal; the next one sends the result.
+    await (instance as CallCoordinator).alarm();
+    await (instance as CallCoordinator).alarm();
+  });
+it("calls off: an admitted call not yet dialled is refused, with no provider request and no charge (#367)", async () => {
+  const s = stub();
+  await seed(s, {
+    ...record(),
+    stage: "admitted",
+    step: "preflight",
+    claimed: false,
+    sid: undefined,
+    audioKey: undefined,
+  });
+  fetchMock.activate();
+  fetchMock.disableNetConnect(); // any Twilio or ElevenLabs request would fail the step
+  const { sent } = await withCallsOff(s, () => twice(s));
+  const r = await read(s);
+  expect(r?.stage).toBe("terminal");
+  expect(r?.outcome).toBe("refused");
+  expect(r?.reason).toBe("Calls disabled. No call placed.");
+  expect(r?.sid).toBeUndefined();
+  expect(r?.costs).toEqual({});
+  expect(r?.reported).toBe(true);
+  expect(sent).toHaveLength(1);
+  expect((sent[0]!.pages_text as string[]).join("")).toContain("Calls disabled. No call placed.");
+  const day = await runInDurableObject(s, async (_i, state) =>
+    state.storage.get<{ estimateUsd: number }>("totals:" + r!.day),
+  );
+  expect(day?.estimateUsd ?? 0).toBe(0);
+});
+it("calls off: a call already dialled still finishes and reports (#367)", async () => {
+  const s = stub();
+  const sid = "CA" + "1".repeat(32);
+  await seed(s, {
+    ...record(),
+    stage: "active",
+    step: "monitor",
+    claimed: true,
+    deadline: Date.now() - 1000,
+    sid,
+  });
+  fetchMock.activate();
+  fetchMock.disableNetConnect();
+  fetchMock
+    .get("https://api.twilio.com")
+    .intercept({ path: "/2010-04-01/Accounts/AC" + "0".repeat(32) + "/Calls/" + sid + ".json" })
+    .reply(200, JSON.stringify({ sid, status: "completed", price: "-0.0140", price_unit: "USD" }))
+    .persist();
+  const { sent } = await withCallsOff(s, () => twice(s));
+  const r = await read(s);
+  expect(r?.stage).toBe("terminal");
+  expect(r?.outcome).not.toBe("refused");
+  expect(r?.reported).toBe(true);
+  expect(r?.costs.telephony?.source).toBe("actual");
+  expect(sent).toHaveLength(1);
+  expect((sent[0]!.pages_text as string[]).join("")).not.toContain("Calls disabled");
+});

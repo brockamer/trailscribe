@@ -243,7 +243,6 @@ describe("Stop splits an outing (#350)", () => {
     expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T, expect.anything());
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
     expect(logged("track_stop_splits_outing")).toHaveLength(1);
-    expect(logged("track_stop_closes_previous")).toHaveLength(0);
 
     await deliver([stop(T + 600_000)]);
     expect(fetchSpy).toHaveBeenLastCalledWith(
@@ -567,80 +566,6 @@ describe("rebased-record edge cases (#350)", () => {
   });
 });
 
-describe("legacy previousStartedAt records (#350)", () => {
-  test("legacy {T+15, prev T0} + Stop at T closes [T0,T], logs closes_previous, leaves {T+15}", async () => {
-    await seed({ startedAt: T + 15_000, previousStartedAt: T0 });
-    await deliver([stop(T)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T, expect.anything());
-    expect(logged("track_stop_closes_previous")).toHaveLength(1);
-    expect(logged("track_stop_splits_outing")).toHaveLength(0);
-    expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
-  });
-
-  test("legacy open record + Stop after its start posts [start, stop]", async () => {
-    await seed({ startedAt: T + 15_000, previousStartedAt: T0 });
-    await deliver([stop(T + 600_000)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(
-      expect.anything(),
-      T + 15_000,
-      T + 600_000,
-      expect.anything(),
-    );
-    expect(logged("track_stop_closes_previous")).toHaveLength(0);
-  });
-
-  test("legacy retired stamp + a later Stop posts [T0, stop] then clears", async () => {
-    await seed({ startedAt: T, stoppedAt: T, previousStartedAt: T0 });
-    await deliver([stop(T + 300_000)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(
-      expect.anything(),
-      T0,
-      T + 300_000,
-      expect.anything(),
-    );
-    expect(logged("track_stop_closes_previous")).toHaveLength(1);
-    expect(await readSessionStart(env, IMEI)).toBeNull();
-  });
-
-  test("legacy floor keeps the earlier outing's notes when the new session appends", async () => {
-    await seed({ startedAt: T + 15_000, previousStartedAt: T0 });
-    await env.TS_TRACKS.put(
-      `track_notes:${IMEI}`,
-      JSON.stringify({ notes: [{ id: "old-1", sentAt: T - 120_000, text: "old" }], posts: [] }),
-    );
-    await deliver([note(T + 30_000, "new")]);
-    expect((await readTrackNotes(env, IMEI)).notes.map((n) => n.text)).toEqual(["old", "new"]);
-    expect((await readOpenSession(env, IMEI))?.floor).toBe(T0);
-  });
-
-  test("a Start onto a legacy open record keeps previousStartedAt and adds a leg", async () => {
-    await seed({ startedAt: T + 15_000, previousStartedAt: T0 });
-    const res = await recordSessionStart(env, IMEI, T + 60_000);
-    expect(res.status).toBe("resumed");
-    expect(await readSessionStart(env, IMEI)).toEqual({
-      startedAt: T + 15_000,
-      legStarts: [T + 60_000],
-      previousStartedAt: T0,
-    });
-  });
-
-  test("a stored old-shape {kind:previous} window is honoured on retry", async () => {
-    await seed({ startedAt: T + 15_000, previousStartedAt: T0 });
-    await env.TS_IDEMPOTENCY.put(
-      "track_window:idem-350-old-window",
-      JSON.stringify({
-        kind: "previous",
-        startedAt: T0,
-        retireCurrent: false,
-        currentStartedAt: T + 15_000,
-      }),
-    );
-    await handleStopTrack(stop(T), env, "idem-350-old-window");
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T, expect.anything());
-    expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
-  });
-});
-
 describe("tombstone is kept (#350)", () => {
   test("a finished Stop leaves track_last_stop in place", async () => {
     await deliver([start(T0)]);
@@ -689,35 +614,6 @@ describe("review fixes (#350)", () => {
     expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T, expect.anything());
     expect(publishSpy).toHaveBeenCalledTimes(1);
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
-  });
-
-  test("2: legacy retire keeps a leg that resumed after it; the next Stop posts from that leg", async () => {
-    await seed({ startedAt: T, previousStartedAt: T0 });
-    expect((await recordSessionStart(env, IMEI, T + 60_000)).status).toBe("resumed");
-    await deliver([stop(T)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(expect.anything(), T0, T, expect.anything());
-    expect(publishSpy).toHaveBeenCalledTimes(1);
-    expect(await readOpenSessionStart(env, IMEI)).toBe(T + 60_000);
-    await deliver([stop(T + 600_000)]);
-    expect(fetchSpy).toHaveBeenLastCalledWith(
-      expect.anything(),
-      T + 60_000,
-      T + 600_000,
-      expect.anything(),
-    );
-    expect(publishSpy).toHaveBeenCalledTimes(2);
-  });
-
-  test("3: an old stored current window drops previousStartedAt so outing 1 cannot post twice", async () => {
-    await seed({ startedAt: T + 15_000, previousStartedAt: T0 });
-    await env.TS_IDEMPOTENCY.put(
-      "track_window:idem-350-p7",
-      JSON.stringify({ kind: "current", startedAt: T0 }),
-    );
-    await handleStopTrack(stop(T), env, "idem-350-p7");
-    expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
-    await deliver([stop(T + 15_000)]);
-    expect(publishSpy).toHaveBeenCalledTimes(1);
   });
 
   test("4: a retried late Stop does not stamp over a next outing the tombstone has passed", async () => {
@@ -1294,8 +1190,8 @@ describe("Codex findings (#350)", () => {
     expect(res.status).toBe("recorded");
   });
 
-  test("2: a legacy pointer does not survive a split", async () => {
-    await seed({ startedAt: T + 15_000, previousStartedAt: T0, legStarts: [T + 600_000] });
+  test("2: a split leaves the later leg as the open outing", async () => {
+    await seed({ startedAt: T + 15_000, legStarts: [T + 600_000] });
     await deliver([stop(T + 60_000)]);
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 600_000 });
   });

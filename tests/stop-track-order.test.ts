@@ -133,9 +133,8 @@ describe("Stop and Start out of order (#342)", () => {
     expect(sentReplies()[0]).toMatch(/^Track posted: /);
     expect(sentReplies().join("\n")).not.toMatch(/no breadcrumbs/);
     expect(logged("track_stop_splits_outing")).toHaveLength(1);
-    expect(logged("track_stop_closes_previous")).toHaveLength(0);
 
-    // The new session is open, unstamped, and no longer carries the old start.
+    // The new session is open, unstamped, and holds only the new start.
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T + 15_000 });
     await deliver([note(T + 60_000, "new outing")]);
     expect((await readTrackNotes(env, IMEI)).notes.map((n) => n.text)).toEqual(["new outing"]);
@@ -173,7 +172,6 @@ describe("Stop and Start out of order (#342)", () => {
 
     expect(sendReply).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(logged("track_stop_closes_previous")).toHaveLength(0);
     expect(logged("track_stop_stale")).toHaveLength(1);
     expect(await readSessionStart(env, IMEI)).toEqual({
       startedAt: T0,
@@ -340,7 +338,7 @@ describe("recordSessionStart (#342)", () => {
     expect(await readSessionStart(env, IMEI)).toEqual({ startedAt: T0, legStarts: [T] });
   });
 
-  test("a Start over a stamped record opens fresh, without previousStartedAt", async () => {
+  test("a Start over a stamped record opens fresh", async () => {
     await env.TS_TRACKS.put(
       `track_start:${IMEI}`,
       JSON.stringify({ startedAt: T0, stoppedAt: T0 + 1000 }),

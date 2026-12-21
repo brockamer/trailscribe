@@ -90,13 +90,6 @@ describe("rebaseStartRecord", () => {
     expect(rebaseStartRecord(stamped, undefined)).toEqual({ kind: "closed", record: stamped });
     expect(rebaseStartRecord(stamped, t(-1))).toEqual({ kind: "closed", record: stamped });
   });
-
-  test("previousStartedAt is not touched", () => {
-    const legacy: TrackStartRecord = { startedAt: t(10), previousStartedAt: t(0) };
-    const r = rebaseStartRecord(legacy, t(5));
-    expect(r).toEqual({ kind: "open", startedAt: t(10), legStarts: [] });
-    expect(legacy.previousStartedAt).toBe(t(0));
-  });
 });
 
 describe("startsAfter", () => {
@@ -109,11 +102,6 @@ describe("startsAfter", () => {
     const rec: TrackStartRecord = { startedAt: t(1), legStarts: [t(2), t(3)] };
     expect(startsAfter(rec, t(2))).toEqual({ startedAt: t(3) });
     expect(startsAfter(rec, t(3))).toBeNull();
-  });
-
-  test("keeps previousStartedAt", () => {
-    const rec: TrackStartRecord = { startedAt: t(1), legStarts: [t(2)], previousStartedAt: t(0) };
-    expect(startsAfter(rec, t(1))).toEqual({ startedAt: t(2), previousStartedAt: t(0) });
   });
 });
 

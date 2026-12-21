@@ -200,8 +200,6 @@ export async function recordSessionStart(
   const gapSeconds = (startedAt - before[before.length - 1]) / 1000;
   const { legStarts, dropped } = withLegStart(rebased.legStarts, startedAt);
   const record: TrackStartRecord = { startedAt: rebased.startedAt, legStarts };
-  // LEGACY(#350): remove 24 h after deploy
-  if (raw?.previousStartedAt !== undefined) record.previousStartedAt = raw.previousStartedAt;
   // Also persists the rebase of a stale-written record.
   await putJSON(env.TS_TRACKS, trackStartKey(imei), record, {
     expirationTtl: TRACK_START_TTL_SECONDS,
@@ -247,7 +245,7 @@ export async function readOpenSessionStart(env: Env, imei: string): Promise<numb
  * before it belong to a closed outing, so a stale-written record is corrected
  * on read. A stamped record, or one the rebase empties, is closed (null). The
  * floor is the lowest start of an outing whose Stop may still arrive
- * (the session the last Stop closed, or a LEGACY(#350) `previousStartedAt`), so a `!note` or
+ * (the session the last Stop closed), so a `!note` or
  * `!post` in the new session prunes below it only and a late Stop still finds
  * the earlier outing's entries.
  */
@@ -260,11 +258,7 @@ export async function readOpenSession(
   const lastStop = await readLastStop(env, imei);
   const r = rebaseStartRecord(raw, lastStop?.closedAt);
   if (r.kind === "closed") return null;
-  const floor = Math.min(
-    r.startedAt,
-    raw.previousStartedAt ?? Infinity, // LEGACY(#350): remove 24 h after deploy
-    lastStop?.startedAt ?? Infinity,
-  );
+  const floor = Math.min(r.startedAt, lastStop?.startedAt ?? Infinity);
   return { startedAt: r.startedAt, floor };
 }
 
@@ -308,6 +302,9 @@ export async function recordPostForOpenTrack(
  * gap remains between that read and the write (KV reads can be about 60 s stale,
  * so the guard narrows the race, not closes it); #153 is the
  * durable fix.
+ *
+ * No production caller since #363 removed the legacy retire path; tests use it
+ * to seed a stamped record.
  */
 export async function markSessionStopped(
   env: Env,
@@ -320,11 +317,7 @@ export async function markSessionStopped(
   if (!current || current.startedAt !== record.startedAt) return false;
   // Already stamped for this session (a retried Stop): nothing changed.
   if (current.stoppedAt !== undefined) return true;
-  // Keep previousStartedAt: a Stop that retires a spurious Start and is then
-  // refused must still leave the earlier outing's lower bound for a later Stop.
   const stamped: TrackStartRecord = { startedAt: record.startedAt, stoppedAt };
-  if (current.previousStartedAt !== undefined)
-    stamped.previousStartedAt = current.previousStartedAt;
   await putJSON(env.TS_TRACKS, trackStartKey(imei), stamped, {
     expirationTtl: TRACK_START_TTL_SECONDS,
   });
@@ -340,43 +333,10 @@ export async function clearSessionStart(env: Env, imei: string): Promise<void> {
   await env.TS_TRACKS.delete(trackStartKey(imei));
 }
 
-/**
- * LEGACY(#350): remove 24 h after deploy. After a Stop closed the PREVIOUS
- * outing while a newer session is open (#342), drop `previousStartedAt` so a
- * second stale Stop cannot post the earlier outing twice. Keeps `legStarts` and
- * `stoppedAt`. Rewrites the record (24h TTL restarts) only when it still holds
- * `currentStartedAt`. Same KV-staleness gap (up to about 60 s) as the other
- * guarded writes: the guard narrows the race, never closes it; #153 is the
- * durable fix.
- */
-export async function dropPreviousStart(
-  env: Env,
-  imei: string,
-  currentStartedAt: number,
-): Promise<boolean> {
-  const rec = await readSessionStart(env, imei);
-  if (!rec || rec.startedAt !== currentStartedAt || rec.previousStartedAt === undefined) {
-    return false;
-  }
-  const next: TrackStartRecord = { startedAt: rec.startedAt };
-  if (rec.stoppedAt !== undefined) next.stoppedAt = rec.stoppedAt;
-  if (Array.isArray(rec.legStarts) && rec.legStarts.length > 0) next.legStarts = rec.legStarts;
-  await putJSON(env.TS_TRACKS, trackStartKey(imei), next, {
-    expirationTtl: next.stoppedAt === undefined ? openRecordTtl(next) : TRACK_START_TTL_SECONDS,
-  });
-  return true;
-}
-
 /** The session a Stop closes, resolved once and checkpointed (#342). */
 type StopWindow =
   | { kind: "none" }
   | { kind: "current"; startedAt: number }
-  | {
-      kind: "previous";
-      startedAt: number;
-      retireCurrent: boolean;
-      currentStartedAt: number;
-    }
   | { kind: "stale"; currentStartedAt: number; retire?: boolean };
 
 /**
@@ -441,34 +401,6 @@ async function resolveStopWindow(
   }
   const raw = await readSessionStart(env, imei);
   if (!raw) return { kind: "none" };
-  // LEGACY(#350): remove 24 h after deploy
-  // A pre-#350 record that replaced an open session carries `previousStartedAt`:
-  // a Stop before the newer start (or one retiring a spurious Start) closes the
-  // earlier outing, exactly as before.
-  if (raw.previousStartedAt !== undefined) {
-    const prev = raw.previousStartedAt; // LEGACY(#350): remove 24 h after deploy
-    const retiredStamp = raw.stoppedAt === raw.startedAt; // LEGACY(#350): remove 24 h after deploy
-    if (prev < closedAt && (closedAt <= raw.startedAt || retiredStamp)) {
-      // LEGACY(#350): remove 24 h after deploy
-      log({
-        event: "track_stop_closes_previous",
-        level: "info",
-        imei,
-        idemKey,
-        startedAt: prev,
-        currentStartedAt: raw.startedAt,
-        closedAt,
-      });
-      return {
-        kind: "previous",
-        startedAt: prev,
-        // A retired start is cleared once its earlier outing posts, so a later
-        // Stop cannot post it as a session of its own.
-        retireCurrent: closedAt === raw.startedAt || retiredStamp,
-        currentStartedAt: raw.startedAt,
-      };
-    }
-  }
   const lastStop = own;
   const r = rebaseStartRecord(raw, lastStop?.closedAt);
   let startedAt: number;
@@ -550,8 +482,6 @@ async function splitOrStampAfterStop(
   const lastStop = await readLastStop(env, imei);
   const cutoff = Math.max(closedAt, lastStop?.closedAt ?? -Infinity);
   const next = startsAfter(raw, cutoff);
-  // LEGACY(#350): a split ends the outing the pointer named; drop it.
-  if (next) delete next.previousStartedAt;
   if (next) {
     if (sameStartRecord(raw, next)) return raw; // a retry that finds it already split
     await putJSON(env.TS_TRACKS, trackStartKey(imei), next, {
@@ -584,8 +514,6 @@ async function splitOrStampAfterStop(
     return raw;
   }
   const stamped: TrackStartRecord = { startedAt: closedStartedAt, stoppedAt: closedAt };
-  // LEGACY(#350): remove 24 h after deploy
-  if (raw.previousStartedAt !== undefined) stamped.previousStartedAt = raw.previousStartedAt;
   await putJSON(env.TS_TRACKS, trackStartKey(imei), stamped, {
     expirationTtl: TRACK_START_TTL_SECONDS,
   });
@@ -876,9 +804,7 @@ export async function handleStopTrack(
     // The Stop closes the whole outing (#350): starts after `closedAt` (legs
     // that arrived out of order, or a Start that raced this Stop) are split off
     // into the next outing, and an equal-timestamp Start is excluded and so
-    // stamped with the rest. LEGACY(#350): remove 24 h after deploy: a `previous`
-    // window (an old record, or an old stored window) leaves the newer session
-    // open and stamps it only when this Stop retires it.
+    // stamped with the rest.
     {
       // Written before any clear so a same-timestamp Start that arrives after
       // this Stop finished can still see it (recordSessionStart). Best-effort.
@@ -887,7 +813,7 @@ export async function handleStopTrack(
           env,
           event.imei,
           closedAt,
-          window.kind === "current" || window.kind === "previous"
+          window.kind === "current"
             ? window.startedAt
             : window.kind === "stale"
               ? window.currentStartedAt
@@ -906,49 +832,13 @@ export async function handleStopTrack(
     let afterSplit: TrackStartRecord | null = null;
     if (window.kind !== "none") {
       try {
-        if (window.kind === "previous") {
-          // LEGACY(#350): remove 24 h after deploy
-          if (window.retireCurrent) {
-            // Starts after this Stop (a leg that resumed over the retired start)
-            // are the next outing: keep them instead of stamping them away.
-            const cur = await readSessionStart(env, event.imei);
-            const next =
-              cur && cur.startedAt === window.currentStartedAt ? startsAfter(cur, closedAt) : null;
-            if (next) delete next.previousStartedAt;
-            if (next) {
-              await putJSON(env.TS_TRACKS, trackStartKey(event.imei), next, {
-                expirationTtl: openRecordTtl(next),
-              });
-              afterSplit = next;
-            }
-            const stamped =
-              next !== null ||
-              (await markSessionStopped(
-                env,
-                event.imei,
-                { startedAt: window.currentStartedAt },
-                closedAt,
-              ));
-            if (!stamped) {
-              log({
-                event: "track_session_changed_during_stop",
-                level: "info",
-                imei: event.imei,
-                idemKey,
-                closedStartedAt: window.currentStartedAt,
-                phase: "stamp",
-              });
-            }
-          }
-        } else {
-          afterSplit = await splitOrStampAfterStop(
-            env,
-            event.imei,
-            window.kind === "current" ? window.startedAt : window.currentStartedAt,
-            closedAt,
-            idemKey,
-          );
-        }
+        afterSplit = await splitOrStampAfterStop(
+          env,
+          event.imei,
+          window.kind === "current" ? window.startedAt : window.currentStartedAt,
+          closedAt,
+          idemKey,
+        );
       } catch (err) {
         log({
           event: "track_session_stop_stamp_failed",
@@ -1389,62 +1279,46 @@ export async function handleStopTrack(
     // send the SMS again. The 24h TTLs and the next session's prune are the
     // backstop.
     try {
-      if (window.kind === "previous") {
-        // LEGACY(#350): remove 24 h after deploy
-        await legacyPreviousCleanup(env, event.imei, idemKey, window, closedAt);
-      } else {
-        const rec = await readSessionStart(env, event.imei);
-        const lastStop = await readLastStop(env, event.imei);
-        const cutoff = Math.max(closedAt, lastStop?.closedAt ?? -Infinity);
-        if (rec) {
-          const r = rebaseStartRecord(rec, cutoff);
-          if (r.kind === "closed") {
-            if (rec.startedAt <= closedAt) await clearSessionStart(env, event.imei);
-          } else {
-            const rebased: TrackStartRecord = { startedAt: r.startedAt };
-            if (r.legStarts.length > 0) rebased.legStarts = r.legStarts;
-            // LEGACY(#350): remove 24 h after deploy
-            // Drop the pointer to the outing this Stop just closed, so it cannot
-            // post twice through this pointer (an old stored `current` window over an old-code record),
-            // and drop it whenever the rebase promoted a later leg: that record is
-            // the next outing, and the split never carries the pointer either.
-            if (
-              rec.previousStartedAt !== undefined &&
-              rec.previousStartedAt !== window.startedAt &&
-              rebased.startedAt === rec.startedAt
-            )
-              rebased.previousStartedAt = rec.previousStartedAt;
-            if (!sameStartRecord(rec, rebased)) {
-              await putJSON(env.TS_TRACKS, trackStartKey(event.imei), rebased, {
-                expirationTtl: openRecordTtl(rebased),
-              });
-            }
+      const rec = await readSessionStart(env, event.imei);
+      const lastStop = await readLastStop(env, event.imei);
+      const cutoff = Math.max(closedAt, lastStop?.closedAt ?? -Infinity);
+      if (rec) {
+        const r = rebaseStartRecord(rec, cutoff);
+        if (r.kind === "closed") {
+          if (rec.startedAt <= closedAt) await clearSessionStart(env, event.imei);
+        } else {
+          const rebased: TrackStartRecord = { startedAt: r.startedAt };
+          if (r.legStarts.length > 0) rebased.legStarts = r.legStarts;
+          if (!sameStartRecord(rec, rebased)) {
+            await putJSON(env.TS_TRACKS, trackStartKey(event.imei), rebased, {
+              expirationTtl: openRecordTtl(rebased),
+            });
           }
         }
-        if (
-          !(rec === null && afterSplit === null) &&
-          !(rec && afterSplit && sameStartRecord(rec, afterSplit))
-        ) {
-          log({
-            event: "track_session_changed_during_stop",
-            level: "info",
-            imei: event.imei,
-            idemKey,
-            closedStartedAt: window.startedAt,
-            phase: "clear",
-          });
-        }
-        try {
-          await clearTrackNotesBetween(env, event.imei, window.startedAt, closedAt);
-        } catch (err) {
-          log({
-            event: "track_notes_clear_failed",
-            level: "warn",
-            imei: event.imei,
-            idemKey,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
+      }
+      if (
+        !(rec === null && afterSplit === null) &&
+        !(rec && afterSplit && sameStartRecord(rec, afterSplit))
+      ) {
+        log({
+          event: "track_session_changed_during_stop",
+          level: "info",
+          imei: event.imei,
+          idemKey,
+          closedStartedAt: window.startedAt,
+          phase: "clear",
+        });
+      }
+      try {
+        await clearTrackNotesBetween(env, event.imei, window.startedAt, closedAt);
+      } catch (err) {
+        log({
+          event: "track_notes_clear_failed",
+          level: "warn",
+          imei: event.imei,
+          idemKey,
+          error: err instanceof Error ? err.message : String(err),
+        });
       }
     } catch (err) {
       log({
@@ -1457,56 +1331,6 @@ export async function handleStopTrack(
     }
     return { sessionId, journalUrl };
   });
-}
-
-/**
- * LEGACY(#350): remove 24 h after deploy. Cleanup after a `previous` window
- * (an old record or an old stored window), as before #350. The tombstone is
- * deleted only here: the open outing starts after `closedAt`, so nothing needs
- * it, and the next append may prune the closed outing's entries.
- */
-async function legacyPreviousCleanup(
-  env: Env,
-  imei: string,
-  idemKey: string,
-  window: Extract<StopWindow, { kind: "previous" }>,
-  closedAt: number,
-): Promise<void> {
-  const rec = await readSessionStart(env, imei);
-  if (!window.retireCurrent) {
-    await dropPreviousStart(env, imei, window.currentStartedAt);
-    const last = await readLastStop(env, imei);
-    if (last && last.closedAt === closedAt) {
-      await env.TS_TRACKS.delete(trackLastStopKey(imei));
-    }
-    return;
-  }
-  if (rec !== null && rec.startedAt === window.currentStartedAt) {
-    await clearSessionStart(env, imei);
-    try {
-      await clearTrackNotesBetween(env, imei, window.startedAt, closedAt);
-    } catch (err) {
-      log({
-        event: "track_notes_clear_failed",
-        level: "warn",
-        imei,
-        idemKey,
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-  } else {
-    log({
-      event: "track_session_changed_during_stop",
-      level: "info",
-      imei,
-      idemKey,
-      closedStartedAt: window.startedAt,
-      phase: "clear",
-    });
-    if (rec && rec.previousStartedAt === window.currentStartedAt) {
-      await dropPreviousStart(env, imei, rec.startedAt);
-    }
-  }
 }
 
 /**

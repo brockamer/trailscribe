@@ -1479,10 +1479,10 @@ async function withCallsOff<T>(s: DurableObjectStub, fn: () => Promise<T>) {
   const spy = vi.spyOn(console, "log").mockImplementation(() => {});
   try {
     const result = await fn();
-    const sent = spy.mock.calls
-      .map((c) => JSON.parse(String(c[0])) as Record<string, unknown>)
-      .filter((l) => l.event === "ipc_inbound_dry_run");
-    return { result, sent };
+    const lines = spy.mock.calls.map((c) => JSON.parse(String(c[0])) as Record<string, unknown>);
+    const sent = lines.filter((l) => l.event === "ipc_inbound_dry_run");
+    const failed = lines.some((l) => l.event === "call_step_failed");
+    return { result, sent, failed };
   } finally {
     spy.mockRestore();
   }
@@ -1500,13 +1500,17 @@ it("calls off: an admitted call not yet dialled is refused, with no provider req
     stage: "admitted",
     step: "preflight",
     claimed: false,
+    // As admit() leaves it: no hold and generation 0 (Opus review, PR #378).
+    reservation: 0,
+    generation: 0,
     sid: undefined,
     audioKey: undefined,
   });
   fetchMock.activate();
   fetchMock.disableNetConnect(); // any Twilio or ElevenLabs request would fail the step
-  const { sent } = await withCallsOff(s, () => twice(s));
+  const { sent, failed } = await withCallsOff(s, () => twice(s));
   const r = await read(s);
+  expect(failed).toBe(false); // a blocked provider request would log call_step_failed
   expect(r?.stage).toBe("terminal");
   expect(r?.outcome).toBe("refused");
   expect(r?.reason).toBe("Calls disabled. No call placed.");
@@ -1515,10 +1519,12 @@ it("calls off: an admitted call not yet dialled is refused, with no provider req
   expect(r?.reported).toBe(true);
   expect(sent).toHaveLength(1);
   expect((sent[0]!.pages_text as string[]).join("")).toContain("Calls disabled. No call placed.");
-  const day = await runInDurableObject(s, async (_i, state) =>
-    state.storage.get<{ estimateUsd: number }>("totals:" + r!.day),
-  );
-  expect(day?.estimateUsd ?? 0).toBe(0);
+  const [day, held] = await runInDurableObject(s, async (_i, state) => [
+    await state.storage.get<{ estimateUsd: number }>("totals:" + r!.day),
+    await state.storage.get<number>("reserved:" + r!.day),
+  ]);
+  expect((day as { estimateUsd: number } | undefined)?.estimateUsd ?? 0).toBe(0);
+  expect((held as number | undefined) ?? 0).toBe(0);
 });
 it("calls off: a call already dialled still finishes and reports (#367)", async () => {
   const s = stub();
@@ -1536,12 +1542,11 @@ it("calls off: a call already dialled still finishes and reports (#367)", async 
   fetchMock
     .get("https://api.twilio.com")
     .intercept({ path: "/2010-04-01/Accounts/AC" + "0".repeat(32) + "/Calls/" + sid + ".json" })
-    .reply(200, JSON.stringify({ sid, status: "completed", price: "-0.0140", price_unit: "USD" }))
-    .persist();
+    .reply(200, JSON.stringify({ sid, status: "completed", price: "-0.0140", price_unit: "USD" }));
   const { sent } = await withCallsOff(s, () => twice(s));
   const r = await read(s);
   expect(r?.stage).toBe("terminal");
-  expect(r?.outcome).not.toBe("refused");
+  expect(r?.outcome).toBe("playback_unconfirmed");
   expect(r?.reported).toBe(true);
   expect(r?.costs.telephony?.source).toBe("actual");
   expect(sent).toHaveLength(1);

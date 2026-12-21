@@ -84,7 +84,7 @@ src/
     outbound/garmin-ipc-inbound.ts # POST /api/Messaging/Message; X-API-Key
     outbound/garmin-ipc-media.ts # POST /api/Messaging/Media: one multipart AVIF image, one attempt (#337)
     images/device-avif.ts       # IMAGES binding: image to AVIF within 1080x1080 and 1 MB (#337)
-    outbound/deliver.ts         # deliver(): text pages now, media later (#285)
+    outbound/deliver.ts         # deliver(): text pages to sendReply, media to sendMedia (#337)
     mail/resend.ts              # Resend transactional email API (was mail/gmail.ts in spec)
     tasks/todoist.ts            # real Todoist REST API
     publish/github-pages.ts     # commit markdown to journal repo via GitHub Contents API (was publish/posthaven.ts)

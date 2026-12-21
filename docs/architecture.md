@@ -100,7 +100,7 @@ control Replicate's retries (see "Async completion" below).
 | `src/core/units.ts`                           | Metric → imperial display helpers (#195)                                                                |
 | `src/replicate-callback.ts`                   | `POST /replicate/callback`: verify signature, match job, finish `!postimg` in `waitUntil` (#268)        |
 | `src/adapters/outbound/garmin-ipc-inbound.ts` | `sendReply()` — `POST /api/Messaging/Message`                                                           |
-| `src/adapters/outbound/deliver.ts`            | `deliver()` — text pages go to `sendReply()`; the media branch waits for #285                           |
+| `src/adapters/outbound/deliver.ts`            | `deliver()` — text pages go to `sendReply()`; media goes to `sendMedia()` (#337)                        |
 | `src/adapters/ai/openrouter.ts`               | `chatCompletion()` — OpenRouter chat API; real `usage`; one retry on `content_filter` (#270)            |
 | `src/adapters/ai/replicate.ts`                | `createPrediction()` (with completion webhook) and `fetchOutput()` — Replicate predictions API          |
 | `src/adapters/ai/replicate-webhook.ts`        | `verifyReplicateWebhook()` — Standard-Webhooks signature check; signing secret cached in `TS_CACHE`     |

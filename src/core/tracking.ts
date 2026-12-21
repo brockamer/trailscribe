@@ -715,8 +715,8 @@ export const TRACK_RECORD_MAX_BYTES = 20 * 1024 * 1024;
 
 /**
  * Most raw bytes of MapShare feed the Stop Track handler will stream (#361).
- * PROVISIONAL: 16 MiB covers 48 h of 30 s fixes (about 12.8 MiB) with margin, but the real
- * ceiling is set from a staging measurement of Worker CPU (#361). Over it the reader stops and
+ * 16 MiB is about 62 h of 30 s fixes. Measured on staging 2026-12-21 (#361): a 12.3 MiB feed
+ * used 349 ms of Worker CPU and a 15.8 MiB feed 351 ms, both finished. Over it the reader stops and
  * the Stop is refused with a short reply (still HTTP 200); an error would make Garmin retry a
  * Stop that fails the same way each time.
  */

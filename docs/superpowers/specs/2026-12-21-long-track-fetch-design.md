@@ -1,6 +1,6 @@
 # Long track fetch — design (#361)
 
-Status: draft for foreman review, 2026-12-21. Refs #361, #350, PRD §8 D18.
+Status: approved by the foreman 2026-12-21 (Q1–Q3 yes); built and measured on staging (see Results). Refs #361, #350, PRD §8 D18.
 
 ## Problem
 
@@ -108,3 +108,17 @@ byte ceiling.
 2. Thinning cap of 2,000 fixes, and a ceiling set from the staging spike (target at least 16 MiB)?
 3. A temporary stub Worker on the account (staging only, deleted after) to serve the synthetic
    feed, and a slot for the spike and the acceptance run?
+
+## Results (staging, 2026-12-21)
+
+Dry run, publish refused by a missing journal branch, synthetic feed from a temporary stub (deleted
+after). The stub needed the `global_fetch_strictly_public` flag for the test deploy only, because a
+Worker cannot fetch another Worker on the same `workers.dev` subdomain.
+
+| Feed                   | Seen  | Kept  | Events | Stop CPU | Wall   |
+| ---------------------- | ----- | ----- | ------ | -------- | ------ |
+| 48 h at 30 s, 12.3 MiB | 5,759 | 1,441 | 11     | 349 ms   | 22.6 s |
+| 62 h at 30 s, 15.8 MiB | 7,399 | 1,851 | 14     | 351 ms   | 25.5 s |
+
+Both requests finished with status success. The ceiling stays at 16 MiB. The Workers Free plan's
+nominal 10 ms CPU was not enforced; if it ever is, long Stops fail and the ceiling is the lever.

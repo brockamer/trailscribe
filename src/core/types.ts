@@ -95,6 +95,11 @@ export interface CommandResult {
   journalUrl?: string;
   /** Other links, e.g. `!where` map links; `buildReply` keeps each whole (#261). */
   links?: string[];
+  /**
+   * Send as one message of up to 1600 UTF-8 bytes, no paging (PRD §8 D16).
+   * Only `!ai`, `!brief`, `!camp` and `!help` set it.
+   */
+  long?: true;
 }
 
 /** Returned by a command that finishes later, from a provider callback (#268). */

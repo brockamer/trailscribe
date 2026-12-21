@@ -87,11 +87,18 @@ describe("sendReply — happy path", () => {
 });
 
 describe("sendReply — input validation (caller bug)", () => {
-  test("throws synchronously if any message exceeds 160 chars; no fetch issued", async () => {
-    const tooLong = "x".repeat(161);
+  test("throws if any message exceeds 1600 UTF-8 bytes; no fetch issued (#336)", async () => {
+    const tooLong = "x".repeat(1601);
     await expect(
       sendReply("123456789012345", ["ok", tooLong], env, { delay: noDelay }),
-    ).rejects.toThrow(/exceeds 160/);
+    ).rejects.toThrow(/1601 UTF-8 bytes exceeds the 1600-byte/);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  test("counts bytes, not characters: 801 'é' (1602 bytes) is rejected (#336)", async () => {
+    await expect(
+      sendReply("123456789012345", ["é".repeat(801)], env, { delay: noDelay }),
+    ).rejects.toThrow(/1602 UTF-8 bytes/);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -294,10 +301,10 @@ describe("sendReply — dry-run flag", () => {
 
   test("IPC_INBOUND_DRY_RUN=true still validates length cap (catches caller bugs in dry-run too)", async () => {
     env = makeTestEnv({ IPC_INBOUND_DRY_RUN: "true" });
-    const tooLong = "x".repeat(161);
+    const tooLong = "x".repeat(1601);
 
     await expect(sendReply("123456789012345", [tooLong], env, { delay: noDelay })).rejects.toThrow(
-      /exceeds 160-char/,
+      /exceeds the 1600-byte/,
     );
     expect(fetchSpy).not.toHaveBeenCalled();
   });

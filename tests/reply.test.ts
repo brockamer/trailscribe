@@ -1,6 +1,16 @@
 import { describe, expect, test } from "vitest";
 
-import { buildReply, JOURNAL_LIVE_HINT, SMS_MAX } from "../src/core/reply.js";
+import {
+  buildReply,
+  COST_SUFFIX_RESERVE_BYTES,
+  cutToBytes,
+  fitsLongReply,
+  JOURNAL_LIVE_HINT,
+  longReplyBudgetBytes,
+  MESSAGE_MAX_BYTES,
+  SMS_MAX,
+  utf8Bytes,
+} from "../src/core/reply.js";
 import { slugify } from "../src/adapters/publish/github-pages.js";
 import type { Env } from "../src/env.js";
 import { makeTestEnv } from "./helpers/env.js";
@@ -286,5 +296,106 @@ describe("buildReply — atomic links (#261)", () => {
 
   test("empty links → behaviour unchanged", () => {
     expect(buildReply({ body: "pong", links: [], env: envWith() })).toEqual(["pong"]);
+  });
+});
+
+/** A high surrogate with no low one after it, or a low one with no high one before it. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+describe("buildReply — long path, one message ≤1600 UTF-8 bytes (D16, #336)", () => {
+  const bytes = (s: string) => new TextEncoder().encode(s).length;
+
+  test("fits: one message, body verbatim, no (1/2) marker", () => {
+    const body = "x".repeat(1000);
+    expect(buildReply({ body, long: true, env: envWith() })).toEqual([body]);
+  });
+
+  test("exactly 1600 bytes is sent whole", () => {
+    const body = "é".repeat(800);
+    expect(buildReply({ body, long: true, env: envWith() })).toEqual([body]);
+  });
+
+  test("an emoji straddling byte 1600 is dropped whole, never split", () => {
+    const body = "a".repeat(1598) + "🌲"; // 1602 bytes; the tree spans 1599–1602
+    const [out] = buildReply({ body, long: true, env: envWith() });
+    expect(out).toBe("a".repeat(1598));
+    expect(out.match(LONE_SURROGATE)).toBeNull();
+  });
+
+  test("an accented letter straddling byte 1600 is dropped whole", () => {
+    const body = "a".repeat(1599) + "é"; // 1601 bytes
+    const [out] = buildReply({ body, long: true, env: envWith() });
+    expect(out).toBe("a".repeat(1599));
+  });
+
+  test("a cut inside a word or URL backs off to the last whitespace", () => {
+    const url = "https://example.com/" + "p".repeat(60);
+    const body = "w ".repeat(780) + url; // the URL straddles byte 1600
+    const [out] = buildReply({ body, long: true, env: envWith() });
+    expect(out).toBe("w ".repeat(780).trimEnd());
+    expect(out).not.toContain("https");
+  });
+
+  test("cost suffix sits on the one message and counts against 1600 bytes", () => {
+    const body = "a".repeat(1600);
+    const [out] = buildReply({
+      body,
+      long: true,
+      costUsdMtd: 1.5,
+      env: envWith({ APPEND_COST_SUFFIX: "true" }),
+    });
+    expect(out.endsWith(" · $1.50")).toBe(true);
+    expect(bytes(out)).toBeLessThanOrEqual(1600);
+  });
+
+  test("links stay whole on their own line after the body", () => {
+    const link = "https://share.garmin.com/trailscribe";
+    const body = "z".repeat(1700);
+    const [out] = buildReply({ body, links: [link], long: true, env: envWith() });
+    expect(out.endsWith(`\n${link}`)).toBe(true);
+    expect(bytes(out)).toBeLessThanOrEqual(1600);
+  });
+
+  test("empty body with only a suffix: no leading separator", () => {
+    const out = buildReply({
+      body: "",
+      long: true,
+      costUsdMtd: 0.1,
+      env: envWith({ APPEND_COST_SUFFIX: "true" }),
+    });
+    expect(out).toEqual(["· $0.10"]);
+  });
+
+  test("long: false (default) keeps the paged contract", () => {
+    const body = "x".repeat(200);
+    expect(buildReply({ body, env: envWith() })).toHaveLength(2);
+  });
+});
+
+describe("fitsLongReply / cutToBytes (D16, #336)", () => {
+  test("budget is 1600 bytes, less the reserve when the cost suffix is on", () => {
+    expect(longReplyBudgetBytes(envWith())).toBe(MESSAGE_MAX_BYTES);
+    expect(longReplyBudgetBytes(envWith({ APPEND_COST_SUFFIX: "true" }))).toBe(
+      MESSAGE_MAX_BYTES - COST_SUFFIX_RESERVE_BYTES,
+    );
+  });
+
+  test("counts bytes, not characters", () => {
+    expect(fitsLongReply("é".repeat(800), envWith())).toBe(true);
+    expect(fitsLongReply("é".repeat(801), envWith())).toBe(false);
+    expect(fitsLongReply("🌲".repeat(400), envWith())).toBe(true);
+    expect(fitsLongReply("🌲".repeat(400) + "a", envWith())).toBe(false);
+  });
+
+  test("reserve covers the longest realistic suffix", () => {
+    expect(utf8Bytes(" · ~$9999.99")).toBeLessThanOrEqual(COST_SUFFIX_RESERVE_BYTES);
+  });
+
+  test("cutToBytes never returns a lone surrogate", () => {
+    for (let budget = 0; budget < 12; budget++) {
+      const out = cutToBytes("é🌲a🌲", budget);
+      expect(out.match(LONE_SURROGATE)).toBeNull();
+      expect(utf8Bytes(out)).toBeLessThanOrEqual(budget);
+    }
   });
 });

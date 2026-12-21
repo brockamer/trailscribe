@@ -7,10 +7,10 @@ import { withCheckpoint, markFailed } from "../idempotency.js";
 import { BUDGET_REJECTION_MESSAGE, checkBudget } from "../budget.js";
 import { log } from "../../adapters/logging/worker-logs.js";
 import { PLAIN_TEXT_INSTRUCTION, stripMarkdownEmphasis } from "../plaintext.js";
+import { fitsLongReply } from "../reply.js";
 
 type CampCommand = Extract<ParsedCommand, { type: "camp" }>;
 
-const REPLY_MAX = 320;
 /** Typical measured total (see `ESTIMATED_POST_TOKENS`): 345–581 on Opus 5.5 (#265). */
 const ESTIMATED_CAMP_TOKENS = 600;
 /**
@@ -28,7 +28,8 @@ const SYSTEM_PROMPT =
   "You are TrailScribe's outdoors-knowledge assistant. The user is in the " +
   "field with no internet. Answer their question about camping, water " +
   "sources, or outdoor features concisely. Be conservative — say " +
-  '"uncertain" rather than guess. Aim for 280 characters. ' +
+  '"uncertain" rather than guess. Be as brief as the question allows, and ' +
+  "never more than about 1,400 characters. " +
   PLAIN_TEXT_INSTRUCTION;
 
 /**
@@ -113,8 +114,8 @@ export async function handleCamp(
   }
 
   const prefixed = STALENESS_PREFIX + content;
-  if (prefixed.length <= REPLY_MAX) {
-    return { body: prefixed };
+  if (fitsLongReply(prefixed, env)) {
+    return { body: prefixed, long: true };
   }
 
   // Overflow → email full answer (with the staleness prefix preserved on the

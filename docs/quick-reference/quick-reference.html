@@ -195,7 +195,7 @@
                 <dt>
                   <code><b>!help</b></code>
                 </dt>
-                <dd>Shows the command list on the device.</dd>
+                <dd>Shows all commands on the device, in 1 message.</dd>
               </div>
               <div>
                 <dt>
@@ -218,7 +218,9 @@
               </li>
               <li>
                 A reply has a maximum of 320 characters, in 1 or 2 messages. Long text goes to email
-                or to the journal.
+                or to the journal. Exception: <code>!ai</code>, <code>!brief</code>,
+                <code>!camp</code> and <code>!help</code> send 1 message of a maximum of 1600 bytes.
+                An accented letter uses 2 bytes, an emoji 4.
               </li>
               <li>
                 The journal is public. Posts show the area (approximately 100&nbsp;m), not the exact

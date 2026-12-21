@@ -143,8 +143,8 @@ describe("P2-08 !camp — short reply happy path", () => {
 });
 
 describe("P2-08 !camp — long reply email path", () => {
-  test("> 320 chars: device gets pointer; Resend gets prefixed full answer", async () => {
-    const longAnswer = "z".repeat(500);
+  test("> 1600 bytes: device gets pointer; Resend gets prefixed full answer", async () => {
+    const longAnswer = "z".repeat(1601);
     fetchSpy = makeFetchRouter([
       {
         match: (u) => u.includes("openrouter.ai") || u.includes("/chat/completions"),
@@ -199,7 +199,7 @@ describe("P2-08 !camp — budget gate", () => {
 
 describe("P2-08 !camp — idempotency", () => {
   test("replay hits LLM once and emails once", async () => {
-    const longAnswer = "w".repeat(500);
+    const longAnswer = "w".repeat(1601);
     fetchSpy = makeFetchRouter([
       {
         match: (u) => u.includes("openrouter.ai") || u.includes("/chat/completions"),
@@ -436,5 +436,33 @@ describe("camp — OpenRouter actual cost reaches the ledger (#162)", () => {
 
     const snap = await monthlyTotals(env);
     expect(snap.by_command["camp"]?.usd_cost).toBe(0.0421);
+  });
+});
+
+describe("P2-08 !camp — one-message long reply with the staleness prefix (D16, #336)", () => {
+  async function ask(answer: string): Promise<boolean> {
+    fetchSpy = makeFetchRouter([
+      {
+        match: (u) => u.includes("openrouter.ai") || u.includes("/chat/completions"),
+        respond: () => jsonResponse(chatCompletionResponse(answer)),
+      },
+      { match: (u) => u.includes("api.resend.com"), respond: () => jsonResponse({ id: "re_d16" }) },
+    ]);
+    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch;
+    await postIpc(envelope("!camp water near Thousand Island Lake"));
+    return fetchSpy.mock.calls.some((c) => String(c[0]).includes("api.resend.com"));
+  }
+
+  test("prefix (18 bytes) + 1582 bytes = 1600: one whole message", async () => {
+    const answer = "b".repeat(1582);
+    expect(await ask(answer)).toBe(false);
+    const [, messages] = sendReplyMock.mock.calls[0];
+    expect(messages).toEqual(["(may be outdated) " + answer]);
+  });
+
+  test("prefix + 1583 bytes = 1601: email", async () => {
+    expect(await ask("b".repeat(1583))).toBe(true);
+    const [, messages] = sendReplyMock.mock.calls[0];
+    expect(messages).toEqual(["Long answer sent by email."]);
   });
 });

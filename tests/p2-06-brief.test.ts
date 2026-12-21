@@ -169,7 +169,7 @@ describe("P2-06 !brief — happy path with entries", () => {
 
     const [, messages] = sendReplyMock.mock.calls[0];
     expect(messages[0]).toContain("Logged 3 observations");
-    expect(messages[0].length).toBeLessThanOrEqual(320);
+    expect(messages).toHaveLength(1);
 
     // Verify the LLM was called with the seeded entries in the prompt.
     const llmCall = fetchSpy.mock.calls.find(
@@ -188,9 +188,9 @@ describe("P2-06 !brief — happy path with entries", () => {
 });
 
 describe("P2-06 !brief — long output email path", () => {
-  test("> 320 chars: device gets pointer; full brief routes to email", async () => {
+  test("> 1600 bytes: device gets pointer; full brief routes to email", async () => {
     await seedEntries(2);
-    const longBrief = "A".repeat(500);
+    const longBrief = "A".repeat(1601);
     fetchSpy = makeFetchRouter([
       {
         match: (u) => u.includes("openrouter.ai") || u.includes("/chat/completions"),
@@ -220,6 +220,28 @@ describe("P2-06 !brief — long output email path", () => {
     expect(sentBody.to).toBe(env.RESEND_FROM_EMAIL);
     expect(sentBody.subject).toContain("TrailScribe brief");
     expect(sentBody.text).toContain(longBrief);
+  });
+});
+
+describe("P2-06 !brief — one-message long reply (D16, #336)", () => {
+  test("a 1,000-byte brief with non-ASCII text goes to the device whole, in one message", async () => {
+    await seedEntries(2);
+    const brief = "Camp at 9,600 ft, 28°F overnight — water at the outlet.\n".repeat(17).trimEnd();
+    expect(new TextEncoder().encode(brief).length).toBeGreaterThan(320);
+    expect(new TextEncoder().encode(brief).length).toBeLessThanOrEqual(1600);
+    fetchSpy = makeFetchRouter([
+      {
+        match: (u) => u.includes("openrouter.ai") || u.includes("/chat/completions"),
+        respond: () => jsonResponse(chatCompletionResponse(brief)),
+      },
+    ]);
+    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch;
+
+    await postIpc(envelope("!brief"));
+
+    const [, messages] = sendReplyMock.mock.calls[0];
+    expect(messages).toEqual([brief]);
+    expect(fetchSpy.mock.calls.some((c) => String(c[0]).includes("api.resend.com"))).toBe(false);
   });
 });
 

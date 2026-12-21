@@ -7,10 +7,10 @@ import { withCheckpoint, markFailed } from "../idempotency.js";
 import { BUDGET_REJECTION_MESSAGE, checkBudget } from "../budget.js";
 import { log } from "../../adapters/logging/worker-logs.js";
 import { PLAIN_TEXT_INSTRUCTION, stripMarkdownEmphasis } from "../plaintext.js";
+import { fitsLongReply } from "../reply.js";
 
 type AiCommand = Extract<ParsedCommand, { type: "ai" }>;
 
-const REPLY_MAX = 320;
 /** Typical measured total (see `ESTIMATED_POST_TOKENS`): 418–456 on Opus 5.5 (#265). */
 const ESTIMATED_AI_TOKENS = 600;
 /**
@@ -28,17 +28,19 @@ const OVERFLOW_REPLY = "Long answer sent by email.";
 
 const SYSTEM_PROMPT =
   "You are TrailScribe's field research assistant. Answer the user's " +
-  "question concisely. Aim for 280 characters or fewer; if more is needed, " +
-  "write the full answer and we will route it to email. " +
+  "question concisely: as briefly as the question allows, and never more " +
+  "than about 1,400 characters. If a full answer needs more, write it in " +
+  "full and we will route it to email. " +
   PLAIN_TEXT_INSTRUCTION;
 
 /**
  * `!ai <question>` pipeline (plan P2-07). Open-ended LLM Q&A via OpenRouter.
  *
  * Reply path:
- *   - LLM output ≤ 320 chars: reply directly on device.
- *   - LLM output > 320 chars: reply `Long answer sent by email.` and Resend
- *     the full answer to the operator email.
+ *   - LLM output within the long-reply budget (1600 UTF-8 bytes, less the
+ *     cost-suffix reserve; PRD §8 D16): one message on the device.
+ *   - Longer: reply `Long answer sent by email.` and Resend the full answer
+ *     to the operator email.
  *
  * The LLM call is checkpointed so a Garmin retry storm does not double-bill
  * OpenRouter. The Resend send is also checkpointed under a separate op so a
@@ -114,8 +116,8 @@ export async function handleAi(cmd: AiCommand, ctx: OrchestratorContext): Promis
     if (result.filtered) return { body: "AI answer blocked by the provider's filter. Try again." };
     return { body: "AI returned empty reply. Try rephrasing." };
   }
-  if (content.length <= REPLY_MAX) {
-    return { body: content };
+  if (fitsLongReply(content, env)) {
+    return { body: content, long: true };
   }
 
   // Overflow: route the full answer via email; device gets the short pointer.

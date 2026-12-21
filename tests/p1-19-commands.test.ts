@@ -108,7 +108,7 @@ describe("P1-19 — !ping", () => {
 });
 
 describe("P1-19 — !help", () => {
-  test("returns the static help text on a single page (~92 chars)", async () => {
+  test("lists every command in one message of at most 1600 bytes (D16, #336)", async () => {
     const res = await postIpc(envelope("!help"));
     expect(res.status).toBe(200);
 
@@ -119,7 +119,24 @@ describe("P1-19 — !help", () => {
     expect(messages[0]).toContain("!mail");
     expect(messages[0]).toContain("!todo");
     expect(messages[0]).toContain("!cost");
-    expect(messages[0].length).toBeLessThanOrEqual(160);
+    for (const cmd of [
+      "!postimg",
+      "!note",
+      "!share",
+      "!blast",
+      "!call",
+      "!drop",
+      "!brief",
+      "!where",
+      "!weather",
+      "!ai",
+      "!camp",
+      "!help",
+    ]) {
+      expect(messages[0]).toContain(cmd);
+    }
+    expect(messages[0]).not.toMatch(/\(1\/2\)/);
+    expect(new TextEncoder().encode(messages[0]).length).toBeLessThanOrEqual(1600);
   });
 
   test("does not record a ledger transaction (free informational command)", async () => {

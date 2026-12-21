@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, test } from "vitest";
 
 import { buildReply } from "../src/core/reply.js";
@@ -11,7 +12,7 @@ import { makeTestEnv } from "./helpers/env.js";
  * a diff there means a short-path reply changed. Re-record only for an approved
  * change to the 320/160 contract, with `GOLDEN_WRITE=1 pnpm vitest run tests/reply-golden.test.ts`.
  */
-const GOLDEN = new URL("./fixtures/reply-golden.json", import.meta.url);
+const GOLDEN = resolve(__dirname, "fixtures/reply-golden.json");
 
 const JOURNAL =
   "https://brockamer.github.io/trailscribe-journal/2026/12/21/a-long-slug-for-a-journal-post-title-here/";

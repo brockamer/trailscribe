@@ -116,7 +116,7 @@ afterEach(() => {
 });
 
 describe("P2-07 !ai — short reply happy path", () => {
-  test("LLM content ≤ 320 chars goes straight to the device; no email send", async () => {
+  test("short LLM content goes straight to the device; no email send", async () => {
     fetchSpy = makeFetchRouter([
       {
         match: (u) => u.includes("openrouter.ai") || u.includes("/chat/completions"),
@@ -145,8 +145,8 @@ describe("P2-07 !ai — short reply happy path", () => {
 });
 
 describe("P2-07 !ai — long reply email path", () => {
-  test("LLM content > 320 chars: device gets pointer; Resend gets full answer", async () => {
-    const longAnswer = "x".repeat(500);
+  test("LLM content > 1600 bytes: device gets pointer; Resend gets full answer", async () => {
+    const longAnswer = "x".repeat(1601);
     fetchSpy = makeFetchRouter([
       {
         match: (u) => u.includes("openrouter.ai") || u.includes("/chat/completions"),
@@ -202,7 +202,7 @@ describe("P2-07 !ai — budget gate", () => {
 
 describe("P2-07 !ai — idempotency", () => {
   test("replay of the same event hits LLM once and emails once", async () => {
-    const longAnswer = "y".repeat(500);
+    const longAnswer = "y".repeat(1601);
     fetchSpy = makeFetchRouter([
       {
         match: (u) => u.includes("openrouter.ai") || u.includes("/chat/completions"),
@@ -422,5 +422,69 @@ describe("ai — OpenRouter actual cost reaches the ledger (#162)", () => {
 
     const snap = await monthlyTotals(env);
     expect(snap.by_command["ai"]?.usd_cost).toBe(0.0421);
+  });
+});
+
+describe("P2-07 !ai — one-message long reply, capped by UTF-8 bytes (D16, #336)", () => {
+  async function ask(answer: string, envOverrides: Partial<Env> = {}): Promise<boolean> {
+    env = makeTestEnv({ ...envOverrides });
+    fetchSpy = makeFetchRouter([
+      {
+        match: (u) => u.includes("openrouter.ai") || u.includes("/chat/completions"),
+        respond: () => jsonResponse(chatCompletionResponse(answer)),
+      },
+      { match: (u) => u.includes("api.resend.com"), respond: () => jsonResponse({ id: "re_d16" }) },
+    ]);
+    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch;
+    await postIpc(envelope("!ai tell me about the Sierra"));
+    return fetchSpy.mock.calls.some((c) => String(c[0]).includes("api.resend.com"));
+  }
+
+  test("exactly 1600 ASCII bytes: one whole message, no paging, no email", async () => {
+    const answer = "word ".repeat(320).trimEnd() + "s"; // 1600 bytes
+    expect(new TextEncoder().encode(answer).length).toBe(1600);
+    expect(await ask(answer)).toBe(false);
+    const [, messages] = sendReplyMock.mock.calls[0];
+    expect(messages).toEqual([answer]);
+  });
+
+  test("1600 bytes of non-ASCII (800 'é') arrives whole as one message", async () => {
+    const answer = "é".repeat(800);
+    expect(await ask(answer)).toBe(false);
+    const [, messages] = sendReplyMock.mock.calls[0];
+    expect(messages).toEqual([answer]);
+  });
+
+  test("801 'é' is 801 characters but 1602 bytes: email, not the device", async () => {
+    expect(await ask("é".repeat(801))).toBe(true);
+    const [, messages] = sendReplyMock.mock.calls[0];
+    expect(messages).toEqual(["Long answer sent by email."]);
+  });
+
+  test("an emoji counts 4 bytes: 399 trees + 5 ASCII = 1601 bytes goes to email", async () => {
+    expect(await ask("🌲".repeat(399) + "abcde")).toBe(true);
+  });
+
+  test("cost suffix on: the suffix reserve counts, so 1590 bytes goes to email", async () => {
+    expect(await ask("a".repeat(1590), { APPEND_COST_SUFFIX: "true" })).toBe(true);
+  });
+
+  test("cost suffix on: an answer within the reserve gets the suffix on the same message", async () => {
+    const answer = "a".repeat(1584);
+    expect(await ask(answer, { APPEND_COST_SUFFIX: "true" })).toBe(false);
+    const [, messages] = sendReplyMock.mock.calls[0];
+    expect(messages).toHaveLength(1);
+    expect(messages[0].startsWith(answer + " · ")).toBe(true);
+    expect(new TextEncoder().encode(messages[0]).length).toBeLessThanOrEqual(1600);
+  });
+
+  test("the system prompt asks for at most about 1,400 characters", async () => {
+    await ask("short");
+    const llmCall = fetchSpy.mock.calls.find((c) => String(c[0]).includes("chat/completions"));
+    const req = JSON.parse((llmCall![1] as RequestInit).body as string) as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    expect(req.messages[0].content).toContain("1,400 characters");
+    expect(req.messages[0].content).not.toContain("280");
   });
 });

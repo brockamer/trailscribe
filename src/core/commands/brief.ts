@@ -8,10 +8,10 @@ import { withCheckpoint, markFailed } from "../idempotency.js";
 import { BUDGET_REJECTION_MESSAGE, checkBudget } from "../budget.js";
 import { log } from "../../adapters/logging/worker-logs.js";
 import { stripMarkdownEmphasis } from "../plaintext.js";
+import { fitsLongReply } from "../reply.js";
 
 type BriefCommand = Extract<ParsedCommand, { type: "brief" }>;
 
-const REPLY_MAX = 320;
 /** Typical measured total (see `ESTIMATED_POST_TOKENS`): 749–950 on Opus 5.5 (#265). */
 const ESTIMATED_BRIEF_TOKENS = 1000;
 /**
@@ -27,20 +27,21 @@ const NO_ENTRIES_REPLY = "No entries to brief on.";
 
 const SYSTEM_PROMPT =
   "You are TrailScribe's field briefing writer. Summarize the operator's " +
-  "recent FieldLog entries plus month-to-date activity into a tight 5-line " +
-  "summary. No preamble, no headers — just the lines, separated by " +
-  "newlines. Aim for 280 characters total. Use plain text only.";
+  "recent FieldLog entries plus month-to-date activity into a tight " +
+  "summary of at most 8 short lines. No preamble, no headers — just the " +
+  "lines, separated by newlines. Keep it under about 1,000 characters " +
+  "total. Use plain text only.";
 
 /**
  * `!brief [Nd]` pipeline (plan P2-06). Aggregates FieldLog + ledger and asks
- * the LLM for a five-line summary. Default window is 24 hours; an optional
+ * the LLM for a short summary of at most eight lines. Default window is 24 hours; an optional
  * `windowDays` argument from the grammar overrides it.
  *
  * If the FieldLog is empty for the window, short-circuits with a canned
- * "no entries" reply (no LLM cost). If the LLM produces a reply that
- * exceeds 320 chars after page formatting, the device gets a pointer and
- * the full brief routes to operator email — same overflow pattern as
- * !ai / !camp / !post.
+ * "no entries" reply (no LLM cost). A brief within the long-reply budget
+ * (1600 UTF-8 bytes; PRD §8 D16) goes to the device as one message; a longer
+ * one gets a pointer and the full brief routes to operator email — same
+ * overflow pattern as !ai / !camp.
  */
 export async function handleBrief(
   cmd: BriefCommand,
@@ -117,8 +118,8 @@ export async function handleBrief(
     if (result.filtered) return { body: "Brief blocked by the provider's filter. Try again." };
     return { body: "Brief returned empty. Try again." };
   }
-  if (content.length <= REPLY_MAX) {
-    return { body: content };
+  if (fitsLongReply(content, env)) {
+    return { body: content, long: true };
   }
 
   // Overflow → email.

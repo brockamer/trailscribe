@@ -65,6 +65,7 @@ export async function deliverCommandResult(
     links: result.links,
     costUsdMtd: cost?.usd,
     costEstimated: cost?.estimated,
+    long: result.long === true,
     env,
   });
   const ok = await sendPagesWithCheckpoint(env, idemKey, imei, pages);

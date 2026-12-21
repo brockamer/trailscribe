@@ -54,7 +54,7 @@ and the current roadmap.
                                   │  Garmin IPC Inbound API                     │
                                   │  POST {base}/api/Messaging/Message          │
                                   │  Auth: X-API-Key: <key>                     │
-                                  │  Body: ≤160 chars; pagination for two SMS   │
+                                  │  Body: ≤160 chars/page, or 1 msg ≤1600 B    │
                                   └──────────────────────────┬──────────────────┘
                                                              │
                                                              ▼
@@ -257,7 +257,7 @@ that the post failed; for a live check, use `wrangler tail`.
 ## Data contracts
 
 - **Inbound (Garmin → us):** `{ Version, Events: [GarminEvent, …] }` — schema V2 with tolerance for V3/V4 extras. Since Outbound v2.0.9, `imei` can be a comma-separated list (a message sent via Internet from a multi-device account); `handleEvent` takes the first allowlisted IMEI as the sender and reply recipient, and logs `imei_multi`. A V4 media event logs `media_event` with its metadata, never the bytes or the transcription. See [`materials/Garmin IPC Outbound.pdf`](../materials/Garmin%20IPC%20Outbound.pdf) (v2.0.10).
-- **Outbound (us → Garmin):** `POST /api/Messaging/Message` with `{ Messages: [{ Recipients: [imei], Sender, Timestamp: "/Date(ms)/", Message }] }`. We send at most 160 chars per message and paginate for two-SMS replies; the API maximum has been 1600 since Inbound v3.1.2, and #284 verified intact 300/1600-char ASCII messages over satellite. That maximum counts UTF-8 bytes, not characters: #285 saw a 1616-byte message with accents and an emoji cut silently to its first 1600 bytes (HTTP 200, `count: 1`). The 160-char paging and ≤320-char reply contract remain pending a separate approved design. See [`materials/Garmin IPC Inbound.pdf`](../materials/Garmin%20IPC%20Inbound.pdf) (v3.1.4).
+- **Outbound (us → Garmin):** `POST /api/Messaging/Message` with `{ Messages: [{ Recipients: [imei], Sender, Timestamp: "/Date(ms)/", Message }] }`. We page most replies at 160 chars per message into two-SMS replies, and `!ai`/`!brief`/`!camp`/`!help` send one message of up to 1600 UTF-8 bytes (PRD §8 D16, #336); the API maximum has been 1600 since Inbound v3.1.2, and #284 verified intact 300/1600-char ASCII messages over satellite. That maximum counts UTF-8 bytes, not characters: #285 saw a 1616-byte message with accents and an emoji cut silently to its first 1600 bytes (HTTP 200, `count: 1`). The 160-char paging and ≤320-char reply contract remain pending a separate approved design. See [`materials/Garmin IPC Inbound.pdf`](../materials/Garmin%20IPC%20Inbound.pdf) (v3.1.4).
 - **Auth:** incoming = the raw `GARMIN_INBOUND_TOKEN` in the `X-Outbound-Auth-Token` header (Garmin does not use `Authorization: Bearer`; PRD §8 D1); outgoing = `X-API-Key: <GARMIN_IPC_INBOUND_API_KEY>`.
 
 ## Idempotency
@@ -277,8 +277,9 @@ Object for strong consistency is Phase 3 (#153). Full detail in
 
 Hard contract: total reply ≤ 320 characters across ≤ 2 Garmin Inbound messages
 (160 each). `APPEND_COST_SUFFIX=true` appends `· $X.XX` which counts against
-the budget. Longer content (full narratives, detailed help) goes to the blog
-or email — never to the device.
+the budget. Longer content (full narratives) goes to the blog or email.
+Exception (PRD §8 D16, #336): `!ai`, `!brief`, `!camp` and `!help` send one
+message of at most 1600 UTF-8 bytes, suffix included, and email past that.
 
 ## Historical deployment targets
 

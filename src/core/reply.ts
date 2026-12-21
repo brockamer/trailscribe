@@ -90,8 +90,13 @@ export interface BuildReplyArgs {
  * places only the links the caller passes — `journalUrl` and `links` — via
  * {@link buildLinkReply}.
  *
- * Throws if any output page exceeds {@link SMS_MAX} — that's a caller bug
- * (logic mistake here, not a runtime input error).
+ * With `long: true` it returns one message of at most
+ * {@link MESSAGE_MAX_BYTES} UTF-8 bytes instead (PRD §8 D16; see
+ * {@link buildLongReply}).
+ *
+ * Throws if any output page exceeds {@link SMS_MAX} (or a long message
+ * exceeds {@link MESSAGE_MAX_BYTES}) — that's a caller bug (logic mistake
+ * here, not a runtime input error).
  */
 export function buildReply({
   body,
@@ -199,8 +204,9 @@ function buildLongReply(body: string, links: string[], tail: string): string {
  * `s` cut to at most `budget` UTF-8 bytes on a code-point boundary (never
  * inside a surrogate pair or a UTF-8 sequence). When the cut falls inside a
  * run of non-space text, it backs off to the last whitespace, so a URL or word
- * is dropped whole rather than split; a body with no whitespace keeps the
- * character cut.
+ * is dropped whole rather than split. The back-off gives up at most
+ * {@link MAX_BACKOFF} UTF-16 units; past that (or with no whitespace) the
+ * character cut stands, so one early space cannot empty a long body.
  */
 export function cutToBytes(s: string, budget: number): string {
   if (budget <= 0) return "";
@@ -216,8 +222,14 @@ export function cutToBytes(s: string, budget: number): string {
   const head = s.slice(0, end);
   if (/\s/.test(s.charAt(end)) || /\s$/.test(head)) return head.trimEnd();
   const ws = head.search(/\s\S*$/);
-  return ws > 0 ? head.slice(0, ws).trimEnd() : head;
+  return ws > 0 && head.length - ws <= MAX_BACKOFF ? head.slice(0, ws).trimEnd() : head;
 }
+
+/**
+ * Longest tail `cutToBytes` drops to avoid splitting a word or URL. A journal
+ * URL is at most 117 characters (#249); 300 covers any link we send.
+ */
+const MAX_BACKOFF = 300;
 
 /** {@link fitLinks} with a UTF-8 byte budget. */
 function fitLinksBytes(links: string[], budget: number): string {

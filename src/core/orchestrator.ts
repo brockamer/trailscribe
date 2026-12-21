@@ -111,7 +111,7 @@ export async function orchestrate(
 /**
  * Help reply content: every command with a short usage hint, in the wording
  * of the field quick reference (`docs/quick-reference/quick-reference.html`).
- * Sent as one long reply (PRD §8 D16); about 700 bytes, well under 1600.
+ * Sent as one long reply (PRD §8 D16); 776 bytes, well under 1600.
  * Keep it in step with the quick reference when a command is added.
  */
 function helpText(): string {

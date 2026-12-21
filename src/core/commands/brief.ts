@@ -12,7 +12,11 @@ import { fitsLongReply } from "../reply.js";
 
 type BriefCommand = Extract<ParsedCommand, { type: "brief" }>;
 
-/** Typical measured total (see `ESTIMATED_POST_TOKENS`): 749–950 on Opus 5.5 (#265). */
+/**
+ * Typical measured total (see `ESTIMATED_POST_TOKENS`): 749–950 on Opus 5.5
+ * (#265); 674 on staging with the D16 prompt (#336, 2026-12-21, a 494-byte
+ * brief).
+ */
 const ESTIMATED_BRIEF_TOKENS = 1000;
 /**
  * Output cap (#265). Without one, OpenRouter reserves credit for 65,536

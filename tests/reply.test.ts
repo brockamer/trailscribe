@@ -391,6 +391,12 @@ describe("fitsLongReply / cutToBytes (D16, #336)", () => {
     expect(utf8Bytes(" · ~$9999.99")).toBeLessThanOrEqual(COST_SUFFIX_RESERVE_BYTES);
   });
 
+  test("back-off is bounded: one early space cannot empty a long body", () => {
+    const body = "x " + "y".repeat(2000);
+    const out = cutToBytes(body, 1600);
+    expect(out).toBe(("x " + "y".repeat(2000)).slice(0, 1600));
+  });
+
   test("cutToBytes never returns a lone surrogate", () => {
     for (let budget = 0; budget < 12; budget++) {
       const out = cutToBytes("é🌲a🌲", budget);

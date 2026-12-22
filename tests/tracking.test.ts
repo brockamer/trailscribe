@@ -593,7 +593,7 @@ describe("publishTrackPost — published location (#223)", () => {
       maxGapSeconds: 900,
     };
     expect(await publishedMarkdown(moving, "3", undefined, undefined, rough)).toContain(
-      "<small>7.4+ mi (rough) · 2 h 15 min</small>",
+      "<small>2 h 15 min</small>",
     );
     const flown = {
       ...moving,

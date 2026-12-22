@@ -72,7 +72,7 @@ If Garmin delivers the same Stop Track again, TrailScribe resumes from the step 
 `!note <text>` adds a public note to the post that Stop Track publishes. `!drop` stays private and never feeds a track post. A bare `!note` replies `!note needs text. Example: !note crossed the creek at the second bridge`. A plain message without `!` is still silently dropped.
 
 - The notes and the captions of the `!post` and `!postimg` posts you published during the session are retold in the track post. A post without a caption is known by its title. The AI uses them in its own words. There is no verbatim list of notes.
-- Under the text, a small line gives the exact figures, for example `7.4 mi · 2 h 15 min · 1,240 ft up`. A sparse track shows `29.0+ mi (rough)`. A stationary session shows the time only.
+- Under the text, a small line gives the exact figures, for example `7.4 mi · 2 h 15 min · 1,240 ft up`. A sparse track or a stationary session shows the time only.
 - The track post ends with a "Posts from this outing" list that links those posts. Only plain https post links are listed. A stationary session never gets the list: its post hides coordinates, and a linked post page carries them, so a link would put the location back.
 - A `!post` or `!postimg` still publishing when Stop Track arrives is not linked, and its title does not reach the narrative.
 - Limits per outing: 24 notes (each cut to 160 characters) and 24 linked posts.

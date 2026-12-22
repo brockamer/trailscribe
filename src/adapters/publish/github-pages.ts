@@ -808,8 +808,8 @@ function renderTrackMarkdown(a: {
 function figuresLine(m: TrackMetrics, sampling?: SamplingAssessment): string {
   const parts = [exactDuration(outingSeconds(m))];
   if (!isStationary(m) && m.routeShape !== "stationary") {
-    const mi = thousands(kmToMi(m.distanceKm).toFixed(1));
-    parts.unshift(sampling?.undersampled ? `${mi}+ mi (rough)` : `${mi} mi`);
+    // Too rough for the story is too rough for this line.
+    if (!sampling?.undersampled) parts.unshift(`${thousands(kmToMi(m.distanceKm).toFixed(1))} mi`);
     // No climb figure where it would mislead: an aircraft's altitude is not
     // climbing, and a gap in the track hides the climbs inside it.
     if (!flewPartWay(m) && !sampling?.undersampled) {

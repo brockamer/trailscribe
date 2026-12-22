@@ -1,9 +1,12 @@
 import { journalLocationPrecision, type Env, type LocationPrecision } from "../../env.js";
 import {
+  flewPartWay,
   isStationary,
+  outingSeconds,
   type SamplingAssessment,
   type TrackMetrics,
 } from "../../core/track-metrics.js";
+import { exactDuration } from "../../core/plain-words.js";
 import { formatHaiku, kmToMi, mToFt } from "../../core/units.js";
 import type { TrackPostLink } from "../../core/track-notes.js";
 
@@ -669,6 +672,10 @@ export interface PublishTrackPostArgs {
   metrics: TrackMetrics;
   /** When `undersampled`, frontmatter flags the distance as a lower bound (#230). */
   sampling?: SamplingAssessment;
+  /** Part of the outing was flown, so its climb is not shown. */
+  flown?: boolean;
+  /** Strays were not removed: the location, the links and the distance are left out. */
+  unchecked?: boolean;
   endLat: number;
   endLon: number;
   startPlace?: string;
@@ -695,6 +702,8 @@ export async function publishTrackPost(args: PublishTrackPostArgs): Promise<Publ
     body,
     metrics,
     sampling,
+    flown,
+    unchecked,
     endLat,
     endLon,
     startPlace,
@@ -717,6 +726,8 @@ export async function publishTrackPost(args: PublishTrackPostArgs): Promise<Publ
         body,
         metrics,
         sampling,
+        flown,
+        unchecked,
         endLat,
         endLon,
         startPlace,
@@ -724,10 +735,10 @@ export async function publishTrackPost(args: PublishTrackPostArgs): Promise<Publ
         weather,
         // A stationary session's end fix is a dwelling or a campsite, and it
         // publishes unattended from the field. No setting re-enables it.
-        precision: isStationary(metrics) ? "omit" : journalLocationPrecision(env),
+        precision: unchecked || isStationary(metrics) ? "omit" : journalLocationPrecision(env),
         // PRD §8 D11: a linked post page carries its own coordinates, so a
         // stationary session never links any, whatever the precision setting.
-        posts: isStationary(metrics) ? [] : (args.posts ?? []),
+        posts: unchecked || isStationary(metrics) ? [] : (args.posts ?? []),
       }),
   });
 }
@@ -738,6 +749,10 @@ function renderTrackMarkdown(a: {
   body: string;
   metrics: TrackMetrics;
   sampling?: SamplingAssessment;
+  /** Part of the outing was flown, so its climb is not shown. */
+  flown?: boolean;
+  /** Strays were not removed: the location, the links and the distance are left out. */
+  unchecked?: boolean;
   endLat: number;
   endLon: number;
   startPlace?: string;
@@ -754,8 +769,8 @@ function renderTrackMarkdown(a: {
   lines.push(`track:`);
   lines.push(`  started_at: ${new Date(m.startedAt).toISOString()}`);
   lines.push(`  duration_seconds: ${m.durationSeconds}`);
-  lines.push(`  distance_mi: ${kmToMi(m.distanceKm).toFixed(2)}`);
-  if (a.sampling?.undersampled) {
+  if (!a.unchecked) lines.push(`  distance_mi: ${kmToMi(m.distanceKm).toFixed(2)}`);
+  if (a.sampling?.undersampled && !a.unchecked) {
     // distance_mi is the polyline length only; the device's speeds say more ground was covered.
     lines.push(`  distance_is_lower_bound: true`);
     lines.push(`  estimated_distance_mi: ${kmToMi(a.sampling.estimatedDistanceKm).toFixed(2)}`);
@@ -784,6 +799,12 @@ function renderTrackMarkdown(a: {
   lines.push(formatHaiku(escapeJournalText(a.haiku)));
   lines.push("");
   lines.push(escapeJournalText(a.body));
+  lines.push(
+    "",
+    a.unchecked
+      ? `<small>${exactDuration(outingSeconds(m))}</small>`
+      : figuresLine(m, a.sampling, a.flown),
+  );
   if (a.posts.length > 0) {
     lines.push("", "## Posts from this outing", "");
     // URLs are not escaped: they come from renderUrl's slug and cannot contain `)`.
@@ -794,6 +815,31 @@ function renderTrackMarkdown(a: {
     }
   }
   return lines.join("\n");
+}
+
+/**
+ * The exact figures under a track post (#393), so the prose can stay round.
+ * Built only from numbers, so it is not escaped. A stationary session gets the
+ * time alone.
+ */
+function figuresLine(m: TrackMetrics, sampling?: SamplingAssessment, flown = false): string {
+  const parts = [exactDuration(outingSeconds(m))];
+  if (!isStationary(m) && m.routeShape !== "stationary") {
+    // Too rough for the story is too rough for this line.
+    if (!sampling?.undersampled) parts.unshift(`${thousands(kmToMi(m.distanceKm).toFixed(1))} mi`);
+    // No climb figure where it would mislead: an aircraft's altitude is not
+    // climbing, and a gap in the track hides the climbs inside it.
+    if (!flown && !flewPartWay(m) && !sampling?.undersampled) {
+      const ft = Math.round(mToFt(m.elevation.gainM));
+      if (ft >= 50) parts.push(`${thousands(ft)} ft up`);
+    }
+  }
+  return `<small>${parts.join(" · ")}</small>`;
+}
+
+/** `34814` -> `34,814`; leaves a decimal part alone. */
+function thousands(n: number | string): string {
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))(?<!\.\d*)/g, ",");
 }
 
 function pad2(n: number): string {

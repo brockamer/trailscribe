@@ -5,7 +5,8 @@ const NOMINATIM_BASE = "https://nominatim.openstreetmap.org/reverse";
 const USER_AGENT = "trailscribe (https://github.com/brockamer/trailscribe)";
 const CACHE_TTL_SECONDS = 86400;
 const MAX_NAME_LENGTH = 60;
-const FALLBACK = "unknown location";
+/** What `reverseGeocode` returns when it cannot name a place. */
+export const GEOCODE_FALLBACK = "unknown location";
 
 interface NominatimAddress {
   peak?: string;
@@ -22,6 +23,11 @@ interface NominatimResponse {
   address?: NominatimAddress;
 }
 
+/** The ~11 m grid cell one cached place name covers. */
+export function geocodeCell(lat: number, lon: number): string {
+  return `${lat.toFixed(4)}:${lon.toFixed(4)}`;
+}
+
 /**
  * Reverse-geocode `(lat, lon)` to a short human-readable place name suitable
  * for embedding in a 320-char SMS reply. KV-cached at the rounded
@@ -35,7 +41,7 @@ interface NominatimResponse {
  * instead of throwing, since geocoding is enrichment, not core functionality.
  */
 export async function reverseGeocode(lat: number, lon: number, env: Env): Promise<string> {
-  const key = `geo:${lat.toFixed(4)}:${lon.toFixed(4)}`;
+  const key = `geo:${geocodeCell(lat, lon)}`;
   const cached = await env.TS_CACHE.get(key);
   if (cached !== null) return cached;
 
@@ -50,12 +56,12 @@ export async function reverseGeocode(lat: number, lon: number, env: Env): Promis
       reason: "network",
       error: e instanceof Error ? e.message : String(e),
     });
-    return FALLBACK;
+    return GEOCODE_FALLBACK;
   }
 
   if (!res.ok) {
     log({ event: "geocode_failed", level: "warn", reason: "http", status: res.status });
-    return FALLBACK;
+    return GEOCODE_FALLBACK;
   }
 
   let data: NominatimResponse;
@@ -63,7 +69,7 @@ export async function reverseGeocode(lat: number, lon: number, env: Env): Promis
     data = (await res.json()) as NominatimResponse;
   } catch {
     log({ event: "geocode_failed", level: "warn", reason: "bad_json" });
-    return FALLBACK;
+    return GEOCODE_FALLBACK;
   }
 
   const name = shortenName(data);
@@ -75,7 +81,7 @@ function shortenName(data: NominatimResponse): string {
   const a = data.address ?? {};
   const place = a.peak ?? a.locality ?? a.town ?? a.village ?? a.city ?? a.county;
   const parts = [place, a.state].filter((p): p is string => Boolean(p));
-  if (parts.length === 0) return FALLBACK;
+  if (parts.length === 0) return GEOCODE_FALLBACK;
   const joined = parts.join(", ");
   return joined.length > MAX_NAME_LENGTH ? joined.slice(0, MAX_NAME_LENGTH) : joined;
 }

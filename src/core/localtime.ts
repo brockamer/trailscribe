@@ -80,3 +80,46 @@ function minutesOfDay(hhmm: string | undefined): number | undefined {
   const m = hhmm === undefined ? null : /^(\d{2}):(\d{2})$/.exec(hhmm);
   return m === null ? undefined : Number(m[1]) * 60 + Number(m[2]);
 }
+
+/** A moment as the journal writer is told it (#393). */
+export interface LocalMoment {
+  /** Time of day from {@link localTimeOfDay}, e.g. `"morning"`. */
+  band: string;
+  /** `"9:06 am"`; only with a known UTC offset. */
+  clock?: string;
+  /** `"Sunday, October 11"`; only with a known UTC offset. */
+  day?: string;
+  /** `"2026-10-11"`, to compare local dates; only with a known UTC offset. */
+  dayKey?: string;
+}
+
+const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+
+/** Local time of day, plus clock time and date when `civil` gives the offset. */
+export function localMoment(ms: number, lon: number, civil?: CivilTimeInfo): LocalMoment {
+  const { text } = localTimeOfDay(ms, lon, civil);
+  if (civil === undefined) return { band: text };
+  const d = new Date(ms + civil.utcOffsetSeconds * 1000);
+  const hh = d.getUTCHours();
+  const mm = String(d.getUTCMinutes()).padStart(2, "0");
+  return {
+    band: text.slice(text.indexOf("— ") + 2),
+    clock: `${hh % 12 === 0 ? 12 : hh % 12}:${mm} ${hh < 12 ? "am" : "pm"}`,
+    day: `${WEEKDAYS[d.getUTCDay()]}, ${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`,
+    dayKey: d.toISOString().slice(0, 10),
+  };
+}

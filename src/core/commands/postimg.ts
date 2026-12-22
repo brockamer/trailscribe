@@ -104,8 +104,6 @@ export async function startPostImg(
       generateNarrative({
         watch: ctx.watch,
         note: cmd.caption,
-        lat,
-        lon,
         placeName,
         weather,
         localTime: localTime?.text,
@@ -297,6 +295,7 @@ export async function finishPostImg(args: {
     sentAt,
     title: job.narrative.title,
     url: published.url,
+    caption: job.caption,
   });
   await appendPostImgContext(env, idemKey, job);
   return {
@@ -435,6 +434,7 @@ async function publishTextOnly(
     sentAt,
     title: job.narrative.title,
     url: published.url,
+    caption: job.caption,
   });
   await appendPostImgContext(env, idemKey, job);
   return { body: `Posted: ${job.narrative.title}${FALLBACK_SUFFIX}`, journalUrl: published.url };

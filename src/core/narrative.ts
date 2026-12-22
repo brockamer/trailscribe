@@ -146,6 +146,7 @@ const OUTING = [
   "- Write it as the Activity in FACTS: a drive reads like a drive, a run like a run, a hike like a hike. Let the verbs, the pace and what the body is doing fit it, and add no events to it. Several parts: tell each as what it was, in that order, with its own figures only.",
   "- YOUR WORDS decide the activity when they say what you were doing, also where the Activity says something else or is not known: write what they say. Only when the facts make that impossible, such as a walk of hundreds of miles, name no activity at all.",
   '- "on foot" may be called a walk, not a hike or a run. When YOUR WORDS do not settle an Activity that is not known, or not on foot, say only that you were out or covered ground. Do not name one, hint at one, or say that it is not known. Pass over a stretch not known.',
+  '- "ending back at the start" is all that is known about the route: do not call it a loop, a circuit or an out-and-back. Without it, do not say you got back, came home or returned.',
   "- Time out runs from start to finish, stops included. Never call it time spent driving, running or walking.",
   "- Work each of YOUR WORDS in where it belongs in the day. Do not list them.",
   "- If FACTS says the distance is not known, leave distance out and do not mention that it is missing. A stretch you know nothing about says nothing about what you did: say you stopped, rested or waited only when YOUR WORDS do.",

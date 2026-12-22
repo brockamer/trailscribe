@@ -783,6 +783,7 @@ describe("generateTrackNarrative — facts and words (#393)", () => {
     );
     expect(sys).toContain("say only that you were out or covered ground. Do not name one");
     expect(sys).toContain("Never call it time spent driving, running or walking.");
+    expect(sys).toContain("do not call it a loop, a circuit or an out-and-back.");
     expect(sys).toContain("No aches, stiffness or pain unless YOUR WORDS mention them.");
   });
 

@@ -1977,27 +1977,52 @@ describe("handleStopTrack — where the weather and the clock come from (#393)",
     expect((await run(strayed)).md).toContain(clean);
   });
 
-  test.each([
-    ["dropStrays", "drop_strays", "Activity: a run"],
-    ["outingParts", "outing_parts", "Activity: not known"],
-  ] as const)("a throw in %s does not cost the post", async (fn, step, activity) => {
-    const running = Array.from({ length: 16 }, (_, i) => fix(i * 2, 34 + i * 0.00285, -118.1, 9.5));
-    const normal = await run(running);
-    vi.mocked(chatCompletion).mockClear();
-    vi.mocked(sendReply).mockClear();
+  async function runWithFault(
+    fn: "dropStrays" | "outingParts",
+    pings: typeof MOVING,
+    opts?: Parameters<typeof run>[1],
+  ) {
     const lines: string[] = [];
     vi.spyOn(console, "error").mockImplementation((line) => void lines.push(String(line)));
     vi.spyOn(activityMod, fn).mockImplementation(() => {
       throw new Error("made-up fault");
     });
-
-    const { md, prompt } = await run(running);
-    expect(md.match(/<small>.*<\/small>/)![0]).toBe(normal.md.match(/<small>.*<\/small>/)![0]);
-    expect(prompt).toContain(activity);
+    const out = await run(pings, opts);
     expect(vi.mocked(sendReply).mock.calls.at(-1)![1][0]).toMatch(/^Track posted: /);
     const skipped = lines.filter((l) => l.includes("track_step_skipped"));
     expect(skipped).toHaveLength(1);
-    expect(JSON.parse(skipped[0])).toMatchObject({ level: "warn", step, error: "made-up fault" });
+    expect(JSON.parse(skipped[0])).toMatchObject({ level: "warn", error: "made-up fault" });
+    return { ...out, step: (JSON.parse(skipped[0]) as { step: string }).step };
+  }
+
+  test("a throw in outingParts still posts, with no activity and no climb", async () => {
+    // Climbs, so a climb figure would show if the outing were known not to be flown.
+    const hilly = Array.from({ length: 16 }, (_, i) => ({
+      ...fix(i * 2, 34 + i * 0.00285, -118.1, 9.5),
+      alt: 100 + i * 20,
+    }));
+    expect((await run(hilly)).md).toContain(" ft up</small>");
+    vi.mocked(chatCompletion).mockClear();
+    const { md, prompt, step } = await runWithFault("outingParts", hilly);
+    expect(step).toBe("outing_parts");
+    expect(prompt).toContain("Activity: not known");
+    expect(md).toMatch(/<small>3\.0 mi · 30 min<\/small>/);
+  });
+
+  test("a throw in dropStrays still posts, and never a parked location", async () => {
+    // Parked, after a stale first fix 50 km away that would read as a trip.
+    const parked = [
+      fix(0, 34.5, -118.1, 0),
+      ...Array.from({ length: 15 }, (_, i) => fix(2 + i * 2, 34.011111, -118.111111, 0)),
+    ];
+    const posts = [{ sentAt: S + 5 * 60_000, title: "Linked", url: "https://x.test/a" }];
+    const { md, prompt, step } = await runWithFault("dropStrays", parked, { posts });
+    expect(step).toBe("drop_strays");
+    expect(md).not.toMatch(/lat:|lon:|34\.0|118\.1|x\.test|distance_mi| mi\b/);
+    expect(md).toContain("<small>30 min</small>");
+    expect(prompt).toContain("Activity: not known");
+    expect(prompt).toContain("Distance: not known.");
+    expect(prompt).not.toMatch(/flight|\d+ miles/);
   });
 
   test("failed lookups are left out of the page and the prompt", async () => {

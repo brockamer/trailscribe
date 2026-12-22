@@ -801,10 +801,10 @@ export async function releaseStopTrackLease(env: Env, idemKey: string): Promise<
 }
 
 /**
- * Runs a step the post can do without (#393). If it throws, the post goes out
- * from `fallback`: the fixes as sent, or no activity named.
+ * Runs a step the post can do without (#393): null, and a warn line, when it
+ * throws. The caller must then claim less, never more.
  */
-function orFallback<T>(step: string, run: () => T, fallback: T): T {
+function attempt<T>(step: string, idemKey: string, run: () => T): T | null {
   try {
     return run();
   } catch (err) {
@@ -812,9 +812,10 @@ function orFallback<T>(step: string, run: () => T, fallback: T): T {
       event: "track_step_skipped",
       level: "warn",
       step,
+      idemKey,
       error: err instanceof Error ? err.message : String(err),
     });
-    return fallback;
+    return null;
   }
 }
 
@@ -1130,7 +1131,11 @@ export async function handleStopTrack(
 
     // Metrics come from the kept fixes; the fix count shown is the real one (#361).
     // Strays are left out of every figure; places still come from the fixes as sent (#393).
-    const cleanPings = orFallback("drop_strays", () => dropStrays(pings), pings);
+    const checkedPings = attempt("drop_strays", idemKey, () => dropStrays(pings));
+    // Unchecked, one stray can make a parked session look like a trip, so the post
+    // then carries no coordinates, linked posts, distance or activity (D11).
+    const unchecked = checkedPings === null;
+    const cleanPings = checkedPings ?? pings;
     const metrics = { ...computeMetrics(cleanPings), pingCount: seen };
     // Tiny trip (#350): a Start and Stop under 2 minutes at one spot, such as a
     // car restart, is not an outing. Refused like the one-point case; the record
@@ -1255,12 +1260,14 @@ export async function handleStopTrack(
     const outing = await readOutingBestEffort(env, event.imei, startedAt, closedAt, idemKey);
     let journalUrl: string | null = null;
     try {
-      const activity = orFallback("outing_parts", () => outingParts(cleanPings), []);
+      const activity = unchecked
+        ? null
+        : attempt("outing_parts", idemKey, () => outingParts(cleanPings));
       const narrative = await withCheckpoint(env, idemKey, "track_narrative", () =>
         generateTrackNarrative({
           metrics,
-          sampling,
-          activity,
+          sampling: unchecked ? { ...sampling, undersampled: true } : sampling,
+          activity: activity ?? [],
           startPlace: typeof startPlace === "string" ? startPlace : undefined,
           endPlace: typeof endPlace === "string" ? endPlace : undefined,
           weatherSummary: weather,
@@ -1291,7 +1298,9 @@ export async function handleStopTrack(
           body: narrative.body,
           metrics,
           sampling,
-          flown: activity.some((p) => p.kind === "flight"),
+          // Not known counts as flown: no climb is better than a false one.
+          flown: activity === null || activity.some((p) => p.kind === "flight"),
+          unchecked,
           endLat: endPing.lat,
           endLon: endPing.lon,
           startPlace: typeof startPlace === "string" ? startPlace : undefined,

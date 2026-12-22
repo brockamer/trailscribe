@@ -10,7 +10,7 @@ send messages to TrailScribe (IPC Outbound) and receive replies (IPC Inbound).
 
 Authoritative references:
 
-- [`../materials/Garmin IPC Outbound.pdf`](../materials/Garmin%20IPC%20Outbound.pdf) — v2.0.10 (2026-09-01)
+- [`../materials/Garmin IPC Outbound.pdf`](../materials/Garmin%20IPC%20Outbound.pdf) — v2.0.12 (2026-12-02)
 - [`../materials/Garmin IPC Inbound.pdf`](../materials/Garmin%20IPC%20Inbound.pdf) — v3.1.4 (2026-09-01)
 
 > **Project-owned Garmin Pro tenant.** TrailScribe's Garmin Professional

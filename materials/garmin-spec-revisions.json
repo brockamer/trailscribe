@@ -14,10 +14,10 @@
       "name": "IPC Outbound",
       "url": "https://developer.garmin.com/inReach/IPC_Outbound.pdf",
       "pdf": "materials/Garmin IPC Outbound.pdf",
-      "date": "2026-09-01",
-      "version": "2.0.10",
-      "description": "Cleanup",
-      "sha256": "8ea20747fbb9348fc7252934b5fc7e2485f76a8aa6855e414fac2841593aa7ea"
+      "date": "2026-12-02",
+      "version": "2.0.12",
+      "description": "Add v5 schema",
+      "sha256": "5138d684545f73f8b5d7217042041a6ab1affd05fa1c60030ff6df9adc18e7d5"
     }
   ]
 }

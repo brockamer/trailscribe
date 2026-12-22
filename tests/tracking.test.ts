@@ -1955,7 +1955,18 @@ describe("handleStopTrack — where the weather and the clock come from (#393)",
     const running = Array.from({ length: 16 }, (_, i) => fix(i * 2, 34 + i * 0.00285, -118.1, 9.5));
     expect((await run(running)).prompt).toContain("FACTS\nActivity: a run\n");
     vi.mocked(chatCompletion).mockClear();
-    expect((await run(MOVING)).prompt).toContain("FACTS\nActivity: moving too fast to be on foot");
+    expect((await run(MOVING)).prompt).toContain("FACTS\nActivity: not on foot, or not all of it");
+  });
+
+  test("an outing flown in part shows no climb, however few fixes were in the air", async () => {
+    // One 14 km hop in a minute among road fixes: p95 and the average stay at road speed.
+    const road = (n: number, m0: number, lat0: number) =>
+      Array.from({ length: n }, (_, i) => ({
+        ...fix(m0 + i * 0.5, lat0 + i * 0.006, -118.1, 80),
+        alt: 100 + i * 20,
+      }));
+    const { md } = await run([...road(25, 0, 34), ...road(12, 13, 34.27)]);
+    expect(md).toMatch(/<small>[\d,.]+ mi · \d+ min<\/small>/);
   });
 
   test("failed lookups are left out of the page and the prompt", async () => {

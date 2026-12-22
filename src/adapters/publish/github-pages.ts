@@ -672,6 +672,8 @@ export interface PublishTrackPostArgs {
   metrics: TrackMetrics;
   /** When `undersampled`, frontmatter flags the distance as a lower bound (#230). */
   sampling?: SamplingAssessment;
+  /** Part of the outing was flown, so its climb is not shown. */
+  flown?: boolean;
   endLat: number;
   endLon: number;
   startPlace?: string;
@@ -698,6 +700,7 @@ export async function publishTrackPost(args: PublishTrackPostArgs): Promise<Publ
     body,
     metrics,
     sampling,
+    flown,
     endLat,
     endLon,
     startPlace,
@@ -720,6 +723,7 @@ export async function publishTrackPost(args: PublishTrackPostArgs): Promise<Publ
         body,
         metrics,
         sampling,
+        flown,
         endLat,
         endLon,
         startPlace,
@@ -741,6 +745,8 @@ function renderTrackMarkdown(a: {
   body: string;
   metrics: TrackMetrics;
   sampling?: SamplingAssessment;
+  /** Part of the outing was flown, so its climb is not shown. */
+  flown?: boolean;
   endLat: number;
   endLon: number;
   startPlace?: string;
@@ -787,7 +793,7 @@ function renderTrackMarkdown(a: {
   lines.push(formatHaiku(escapeJournalText(a.haiku)));
   lines.push("");
   lines.push(escapeJournalText(a.body));
-  lines.push("", figuresLine(m, a.sampling));
+  lines.push("", figuresLine(m, a.sampling, a.flown));
   if (a.posts.length > 0) {
     lines.push("", "## Posts from this outing", "");
     // URLs are not escaped: they come from renderUrl's slug and cannot contain `)`.
@@ -805,14 +811,14 @@ function renderTrackMarkdown(a: {
  * Built only from numbers, so it is not escaped. A stationary session gets the
  * time alone.
  */
-function figuresLine(m: TrackMetrics, sampling?: SamplingAssessment): string {
+function figuresLine(m: TrackMetrics, sampling?: SamplingAssessment, flown = false): string {
   const parts = [exactDuration(outingSeconds(m))];
   if (!isStationary(m) && m.routeShape !== "stationary") {
     // Too rough for the story is too rough for this line.
     if (!sampling?.undersampled) parts.unshift(`${thousands(kmToMi(m.distanceKm).toFixed(1))} mi`);
     // No climb figure where it would mislead: an aircraft's altitude is not
     // climbing, and a gap in the track hides the climbs inside it.
-    if (!flewPartWay(m) && !sampling?.undersampled) {
+    if (!flown && !flewPartWay(m) && !sampling?.undersampled) {
       const ft = Math.round(mToFt(m.elevation.gainM));
       if (ft >= 50) parts.push(`${thousands(ft)} ft up`);
     }

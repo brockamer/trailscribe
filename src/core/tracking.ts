@@ -1235,11 +1235,12 @@ export async function handleStopTrack(
     const outing = await readOutingBestEffort(env, event.imei, startedAt, closedAt, idemKey);
     let journalUrl: string | null = null;
     try {
+      const activity = outingParts(pings);
       const narrative = await withCheckpoint(env, idemKey, "track_narrative", () =>
         generateTrackNarrative({
           metrics,
           sampling,
-          activity: outingParts(pings),
+          activity,
           startPlace: typeof startPlace === "string" ? startPlace : undefined,
           endPlace: typeof endPlace === "string" ? endPlace : undefined,
           weatherSummary: weather,
@@ -1270,6 +1271,7 @@ export async function handleStopTrack(
           body: narrative.body,
           metrics,
           sampling,
+          flown: activity.some((p) => p.kind === "flight"),
           endLat: endPing.lat,
           endLon: endPing.lon,
           startPlace: typeof startPlace === "string" ? startPlace : undefined,

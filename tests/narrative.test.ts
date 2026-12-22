@@ -742,7 +742,7 @@ describe("generateTrackNarrative — facts and words (#393)", () => {
   test("one part is named alone; climbing is given only for one part on foot", async () => {
     for (const kind of ["drive", "flight", "vehicle"] as const) {
       const { user } = await outing({ activity: [{ kind }] });
-      expect(user).toMatch(/\nActivity: (a drive|a flight|moving too fast to be on foot)/);
+      expect(user).toMatch(/\nActivity: (a drive|a flight|not on foot, or not all of it)/);
       expect(user).toContain("\nDistance: about 7 and a half miles");
       expect(user).not.toMatch(/Climbing|Descent/);
     }
@@ -764,10 +764,22 @@ describe("generateTrackNarrative — facts and words (#393)", () => {
     expect(sparse.user).not.toMatch(/miles|feet/);
   });
 
+  test("one named part that is not the whole way carries its own figures", async () => {
+    // 12 km out, of which 4 km were the walk.
+    const { user } = await outing({
+      activity: [{ kind: "on foot", seconds: 3600, distanceKm: 4, gainM: 20 }],
+    });
+    expect(user).toContain("Activity: on foot (about 1 hour, about 2 and a half miles");
+    expect(user).toContain("\nDistance, all parts together: about 7 and a half miles");
+    expect(user).not.toMatch(/^(Climbing|Descent):/m);
+    const mixed = await outing({ activity: [{ kind: "drive" }, { kind: "unknown" }] });
+    expect(mixed.user).toContain("Activity: a drive, then a stretch not known\n");
+  });
+
   test("the words sent decide the activity, and an unknown one is not guessed", async () => {
     const { sys } = await outing();
-    expect(sys).toContain("YOUR WORDS decide the activity when they say what you were doing.");
-    expect(sys).toContain("When the Activity is not known, say only that you were out.");
+    expect(sys).toContain("YOUR WORDS decide the activity when they say what you were doing, also where");
+    expect(sys).toContain("say only that you were out or covered ground. Do not name one");
     expect(sys).toContain("Never call it time spent driving, running or walking.");
     expect(sys).toContain("No aches, stiffness or pain unless YOUR WORDS mention them.");
   });

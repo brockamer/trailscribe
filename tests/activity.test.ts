@@ -71,6 +71,53 @@ describe("outingParts (#393)", () => {
     expect(parts[0].seconds! / 60).toBeLessThan(45);
   });
 
+  test.each<[string, Leg[], string[]]>([
+    ["creeping traffic", [...go(5, 90), ...go(12, 9), ...go(5, 60)], ["drive", "unknown", "drive"]],
+    [
+      "a rough climbing road",
+      [...go(10, 80), ...go(30, 6.5, 13), ...go(10, 80)],
+      ["drive", "unknown", "drive"],
+    ],
+    [
+      "a hike with too few fixes",
+      [...go(10, 80), parked(5), ...go(4, 5, 50, 10), parked(5), ...go(10, 80)],
+      ["drive", "unknown", "drive"],
+    ],
+    ["the slow halves of a ride", [...go(20, 9, 5), ...go(5, 28), ...go(20, 9, 5)], ["vehicle"]],
+    [
+      "the slow halves of a ride with stops",
+      [...go(20, 9), parked(5), ...go(5, 28), parked(5), ...go(20, 9)],
+      ["vehicle"],
+    ],
+    [
+      "a walk with one fast leg",
+      [{ min: 26, kmh: 54 }, parked(2), ...go(30, 4.5)],
+      ["unknown", "on foot"],
+    ],
+  ])("%s beside something faster is not named", (_name, legs, expected) => {
+    expect(kinds(legs)).toEqual(expected);
+  });
+
+  test("a stray position does not put a drive or a flight into a walk", () => {
+    for (const km of [2, 9, 40]) {
+      const pings = track(go(30, 5));
+      pings[12] = { ...pings[12], lat: pings[12].lat + km / 111 };
+      expect(outingParts(pings).map((p) => p.kind)).toEqual(["on foot"]);
+    }
+    const stale = track(go(30, 5));
+    stale[0] = { ...stale[0], lat: stale[0].lat - 1 };
+    expect(outingParts(stale).map((p) => p.kind)).toEqual(["on foot"]);
+  });
+
+  test("a parked device with a jittery reading is not on foot", () => {
+    const pings = track(go(300, 0)).map((p, i) => ({
+      ...p,
+      lat: p.lat + (i % 2) * 0.00005,
+      velocityKmh: i % 5 < 3 ? 1.5 : 0,
+    }));
+    expect(outingParts(pings)).toEqual([]);
+  });
+
   test("ten slow minutes beside a drive are traffic, not a walk", () => {
     expect(kinds([...go(5, 80), ...go(6, 6), ...go(5, 80)])).toEqual(["drive"]);
   });

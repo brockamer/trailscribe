@@ -144,8 +144,8 @@ const OUTING = [
   "This entry covers the time from setting out to finishing, told in the order it happened.",
   "- Length follows the day. A drive, run or walk of an hour or less gets one paragraph of two to four sentences. So does a longer one with little to tell. A big day, or one with YOUR WORDS, gets up to three short paragraphs.",
   "- Write it as the Activity in FACTS: a drive reads like a drive, a run like a run, a hike like a hike. Let the verbs, the pace and what the body is doing fit it, and add no events to it. Several parts: tell each as what it was, in that order, with its own figures only.",
-  "- YOUR WORDS decide the activity when they say what you were doing. If they name one that Activity does not, tell what you did in your words and leave the other unnamed; when the two cannot both be true, name neither.",
-  '- "on foot" may be called a walk, not a hike or a run. When the Activity is not known, say only that you were out. Do not name one, hint at one, or say that it is not known.',
+  "- YOUR WORDS decide the activity when they say what you were doing, also where the Activity says something else or is not known: write what they say. Only when the facts make that impossible, such as a walk of hundreds of miles, name no activity at all.",
+  '- "on foot" may be called a walk, not a hike or a run. When YOUR WORDS do not settle an Activity that is not known, or not on foot, say only that you were out or covered ground. Do not name one, hint at one, or say that it is not known. Pass over a stretch not known.',
   "- Time out runs from start to finish, stops included. Never call it time spent driving, running or walking.",
   "- Work each of YOUR WORDS in where it belongs in the day. Do not list them.",
   "- If FACTS says the distance is not known, leave distance out and do not mention that it is missing. A stretch you know nothing about says nothing about what you did: say you stopped, rested or waited only when YOUR WORDS do.",
@@ -402,24 +402,32 @@ export async function generateTrackNarrative(input: TrackNarrativeInput): Promis
 const ACTIVITY_WORDS: Record<ActivityKind, string> = {
   drive: "a drive",
   flight: "a flight",
-  vehicle: "moving too fast to be on foot (car, bike or something else, not known which)",
+  vehicle: "not on foot, or not all of it (on what is not known)",
   run: "a run",
   hike: "a hike",
   "on foot": "on foot",
+  unknown: "a stretch not known",
 };
+
+/** Share of the outing's distance one part must cover to carry its totals. */
+const WHOLE_OUTING_SHARE = 0.85;
 
 const ON_FOOT: readonly ActivityKind[] = ["run", "hike", "on foot"];
 
 /**
- * The outing's parts in order. With more than one, each part on foot carries
- * its own figures, because the outing's totals describe none of them.
+ * The outing's parts in order. Each part on foot carries its own figures when
+ * the outing's totals describe more than that part.
  */
-function activityWords(parts: readonly ActivityPart[], undersampled: boolean): string {
+function activityWords(
+  parts: readonly ActivityPart[],
+  whole: boolean,
+  undersampled: boolean,
+): string {
   if (parts.length === 0) return "not known";
   return parts
     .map((p) => {
       const name = ACTIVITY_WORDS[p.kind];
-      if (parts.length === 1 || p.seconds === undefined) return name;
+      if (whole || p.seconds === undefined) return name;
       const climb = p.gainM === undefined ? undefined : spokenFeet(mToFt(p.gainM));
       const own = [
         spokenDuration(p.seconds),
@@ -447,12 +455,17 @@ function buildTrackPrompt(input: TrackNarrativeInput): string {
   const m = input.metrics;
   const stayed = m.routeShape === "stationary" || m.activityHint === "stationary";
   const parts = input.activity ?? [];
+  // One part speaks for the outing's totals only when it covers nearly all of the way.
+  const only = parts.length === 1 ? parts[0] : undefined;
+  const whole =
+    only !== undefined &&
+    (only.distanceKm === undefined || only.distanceKm >= WHOLE_OUTING_SHARE * m.distanceKm);
   const lines: string[] = ["FACTS"];
 
   if (stayed) {
     lines.push("Stayed in one place.");
   } else {
-    lines.push(`Activity: ${activityWords(parts, input.sampling?.undersampled ?? false)}`);
+    lines.push(`Activity: ${activityWords(parts, whole, input.sampling?.undersampled ?? false)}`);
     const shape = SHAPE_WORDS[m.routeShape];
     if (shape !== undefined) lines.push(`Route: ${shape}`);
   }
@@ -479,11 +492,11 @@ function buildTrackPrompt(input: TrackNarrativeInput): string {
     if (input.sampling?.undersampled) {
       lines.push("Distance: not known.");
     } else {
-      const label = parts.length > 1 ? "Distance, all parts together" : "Distance";
+      const label = parts.length > 0 && !whole ? "Distance, all parts together" : "Distance";
       lines.push(`${label}: ${spokenMiles(kmToMi(m.distanceKm))}`);
       // Climbing is something you do on foot. A road's climb, or a total over
       // several parts, would read as legwork.
-      if (parts.length === 1 && ON_FOOT.includes(parts[0].kind)) {
+      if (whole && only && ON_FOOT.includes(only.kind)) {
         const up = spokenFeet(mToFt(m.elevation.gainM));
         const down = spokenFeet(mToFt(m.elevation.lossM));
         if (up) lines.push(`Climbing: ${up}`);

@@ -42,6 +42,7 @@ import {
   recordTrackInterval,
   recordTrackEvent,
 } from "./core/tracking.js";
+import { findUnknownFields } from "./core/unknown-fields.js";
 
 /**
  * Garmin tracking event codes. mc 0 = Position Report, mc 10 = Start Track,
@@ -260,6 +261,8 @@ export function makeApp() {
           ? "[omitted: private call]"
           : rawBody.slice(0, 1024),
     });
+
+    logUnknownFields(body);
 
     // Env gate (#212). A malformed secret (a newline-damaged IMEI_ALLOWLIST, a
     // production dry-run) would otherwise degrade to "accept nothing" or "send
@@ -771,6 +774,17 @@ function base64DecodedLength(b64: string): number {
   const clean = b64.replace(/\s/g, "");
   const padding = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
   return Math.floor((clean.length * 3) / 4) - padding;
+}
+
+/** One line when the body has fields the code does not know (#399): names and kinds, never values. */
+function logUnknownFields(body: unknown): void {
+  try {
+    const unknown = findUnknownFields(body);
+    if (unknown) log({ event: "ipc_unknown_fields", level: "warn", ...unknown });
+  } catch {
+    // A diagnostic must never fail the request path. The error text is left out: it could quote the body.
+    log({ event: "ipc_unknown_fields_failed", level: "warn" });
+  }
 }
 
 function isGarminEnvelope(body: unknown): body is GarminEnvelope {

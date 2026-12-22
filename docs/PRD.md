@@ -199,7 +199,7 @@ Every `src/tools/*.ts`, `src/runtime/*.ts`, `src/http/*.ts`. CI workflow. Pipedr
 
 ### Inbound: Garmin IPC Outbound webhook → Cloudflare Worker
 
-**Authoritative source:** Garmin IPC Outbound Developer Guide v2.0.10 (2026-09-01).
+**Authoritative source:** Garmin IPC Outbound Developer Guide v2.0.12 (2026-12-02). Its schema V5 adds only `serverTimestamp` (when Garmin received the message); the tenant stays on V4 (#392).
 
 **Endpoint:** `POST https://trailscribe.<subdomain>.workers.dev/garmin/ipc`
 

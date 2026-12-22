@@ -65,6 +65,7 @@ src/
     track-notes.ts              # per-session !note text + post links for the Stop Track post (#300)
     track-start-record.ts       # track_start record helpers: legStarts, rebase against the last-stop tombstone (#350)
     activity.ts                 # what the outing was (drive, run, hike, mixed), inferred from the track (#393)
+    home-hint.ts                # wording that hints a place is home: such a post hides its pin (#404)
     track-metrics.ts            # distance/duration/elevation rollups from MapShare KML points
     unknown-fields.ts           # names of webhook fields the code does not know (#399)
     units.ts                    # imperial rendering helpers (#195)

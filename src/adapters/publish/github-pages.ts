@@ -6,9 +6,11 @@ import {
   type SamplingAssessment,
   type TrackMetrics,
 } from "../../core/track-metrics.js";
+import { homeHint } from "../../core/home-hint.js";
 import { exactDuration } from "../../core/plain-words.js";
 import { formatHaiku, kmToMi, mToFt } from "../../core/units.js";
 import type { TrackPostLink } from "../../core/track-notes.js";
+import { log } from "../logging/worker-logs.js";
 
 const RETRY_DELAYS_MS = [1000, 4000, 16000] as const;
 const MAX_SLUG_COLLISION_ATTEMPTS = 10;
@@ -130,6 +132,7 @@ async function publishMarkdown(args: {
  */
 export async function publishPost(args: PublishPostArgs): Promise<PublishPostResult> {
   const { title, haiku, body, lat, lon, placeName, weather, env } = args;
+  const hidePin = hintsAtHome("post", title, haiku, body);
   const now = (args.now ?? (() => new Date()))();
   const delay = args.delay ?? defaultDelay;
 
@@ -148,7 +151,7 @@ export async function publishPost(args: PublishPostArgs): Promise<PublishPostRes
         lon,
         placeName,
         weather,
-        precision: journalLocationPrecision(env),
+        precision: hidePin ? "omit" : journalLocationPrecision(env),
       }),
   });
 }
@@ -278,6 +281,16 @@ interface RenderArgs {
   placeName?: string;
   weather?: string;
   precision: LocationPrecision;
+}
+
+/**
+ * True when a post's text hints that a place is home. It then publishes without
+ * coordinates: the two together would mark a dwelling (#404, PRD §8 D11).
+ */
+function hintsAtHome(kind: string, ...texts: readonly string[]): boolean {
+  const hint = homeHint(...texts);
+  if (hint !== undefined) log({ event: "journal_home_hint", level: "warn", kind, hint });
+  return hint !== undefined;
 }
 
 /**
@@ -489,7 +502,7 @@ export async function publishPostWithImage(
     lon,
     placeName,
     weather,
-    precision: journalLocationPrecision(env),
+    precision: hintsAtHome("postimg", title, haiku, body) ? "omit" : journalLocationPrecision(env),
     imagePath,
     baseurl: env.JOURNAL_BASEURL,
   });
@@ -711,6 +724,10 @@ export async function publishTrackPost(args: PublishTrackPostArgs): Promise<Publ
     weather,
     env,
   } = args;
+  // A linked post's title is on this page too.
+  const linked = (args.posts ?? []).map((p) => p.title);
+  const homely = hintsAtHome("track", title, haiku, body, ...linked);
+  const hidePin = homely || unchecked || isStationary(metrics);
   const now = (args.now ?? (() => new Date(metrics.closedAt)))();
   const delay = args.delay ?? defaultDelay;
 
@@ -735,10 +752,10 @@ export async function publishTrackPost(args: PublishTrackPostArgs): Promise<Publ
         weather,
         // A stationary session's end fix is a dwelling or a campsite, and it
         // publishes unattended from the field. No setting re-enables it.
-        precision: unchecked || isStationary(metrics) ? "omit" : journalLocationPrecision(env),
+        precision: hidePin ? "omit" : journalLocationPrecision(env),
         // PRD §8 D11: a linked post page carries its own coordinates, so a
         // stationary session never links any, whatever the precision setting.
-        posts: unchecked || isStationary(metrics) ? [] : (args.posts ?? []),
+        posts: hidePin ? [] : (args.posts ?? []),
       }),
   });
 }

@@ -674,6 +674,8 @@ export interface PublishTrackPostArgs {
   sampling?: SamplingAssessment;
   /** Part of the outing was flown, so its climb is not shown. */
   flown?: boolean;
+  /** Strays were not removed: the location, the links and the distance are left out. */
+  unchecked?: boolean;
   endLat: number;
   endLon: number;
   startPlace?: string;
@@ -701,6 +703,7 @@ export async function publishTrackPost(args: PublishTrackPostArgs): Promise<Publ
     metrics,
     sampling,
     flown,
+    unchecked,
     endLat,
     endLon,
     startPlace,
@@ -724,6 +727,7 @@ export async function publishTrackPost(args: PublishTrackPostArgs): Promise<Publ
         metrics,
         sampling,
         flown,
+        unchecked,
         endLat,
         endLon,
         startPlace,
@@ -731,10 +735,10 @@ export async function publishTrackPost(args: PublishTrackPostArgs): Promise<Publ
         weather,
         // A stationary session's end fix is a dwelling or a campsite, and it
         // publishes unattended from the field. No setting re-enables it.
-        precision: isStationary(metrics) ? "omit" : journalLocationPrecision(env),
+        precision: unchecked || isStationary(metrics) ? "omit" : journalLocationPrecision(env),
         // PRD §8 D11: a linked post page carries its own coordinates, so a
         // stationary session never links any, whatever the precision setting.
-        posts: isStationary(metrics) ? [] : (args.posts ?? []),
+        posts: unchecked || isStationary(metrics) ? [] : (args.posts ?? []),
       }),
   });
 }
@@ -747,6 +751,8 @@ function renderTrackMarkdown(a: {
   sampling?: SamplingAssessment;
   /** Part of the outing was flown, so its climb is not shown. */
   flown?: boolean;
+  /** Strays were not removed: the location, the links and the distance are left out. */
+  unchecked?: boolean;
   endLat: number;
   endLon: number;
   startPlace?: string;
@@ -763,8 +769,8 @@ function renderTrackMarkdown(a: {
   lines.push(`track:`);
   lines.push(`  started_at: ${new Date(m.startedAt).toISOString()}`);
   lines.push(`  duration_seconds: ${m.durationSeconds}`);
-  lines.push(`  distance_mi: ${kmToMi(m.distanceKm).toFixed(2)}`);
-  if (a.sampling?.undersampled) {
+  if (!a.unchecked) lines.push(`  distance_mi: ${kmToMi(m.distanceKm).toFixed(2)}`);
+  if (a.sampling?.undersampled && !a.unchecked) {
     // distance_mi is the polyline length only; the device's speeds say more ground was covered.
     lines.push(`  distance_is_lower_bound: true`);
     lines.push(`  estimated_distance_mi: ${kmToMi(a.sampling.estimatedDistanceKm).toFixed(2)}`);
@@ -793,7 +799,12 @@ function renderTrackMarkdown(a: {
   lines.push(formatHaiku(escapeJournalText(a.haiku)));
   lines.push("");
   lines.push(escapeJournalText(a.body));
-  lines.push("", figuresLine(m, a.sampling, a.flown));
+  lines.push(
+    "",
+    a.unchecked
+      ? `<small>${exactDuration(outingSeconds(m))}</small>`
+      : figuresLine(m, a.sampling, a.flown),
+  );
   if (a.posts.length > 0) {
     lines.push("", "## Posts from this outing", "");
     // URLs are not escaped: they come from renderUrl's slug and cannot contain `)`.

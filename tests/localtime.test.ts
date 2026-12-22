@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { localTimeOfDay } from "../src/core/localtime.js";
+import { localMoment, localTimeOfDay } from "../src/core/localtime.js";
 
 describe("localTimeOfDay — civil time when the UTC offset is known (#274)", () => {
   test("the 2026-10-02 Avalon bare !postimg: 10:28Z at UTC−7 (PDT) is 03:28 — night", () => {
@@ -70,5 +70,28 @@ describe("localTimeOfDay — period only when no offset is known (#274)", () => 
   test("midday is not night", () => {
     const r = localTimeOfDay(Date.UTC(2026, 8, 15, 12, 0), 0);
     expect(r).toEqual({ text: "midday", isNight: false, clockKnown: false });
+  });
+});
+
+describe("localMoment (#393)", () => {
+  test("12-hour clock, band, weekday and date in the local zone", () => {
+    const civil = { utcOffsetSeconds: -7 * 3600 };
+    expect(localMoment(Date.parse("2026-10-11T16:06:00Z"), -118, civil)).toEqual({
+      band: "morning",
+      clock: "9:06 am",
+      day: "Sunday, October 11",
+      dayKey: "2026-10-11",
+    });
+    // 06:05Z is still the previous local day.
+    expect(localMoment(Date.parse("2026-10-12T06:05:00Z"), -118, civil)).toMatchObject({
+      clock: "11:05 pm",
+      day: "Sunday, October 11",
+    });
+    expect(localMoment(Date.parse("2026-10-11T07:00:00Z"), -118, civil).clock).toBe("12:00 am");
+    expect(localMoment(Date.parse("2026-10-11T19:00:00Z"), -118, civil).clock).toBe("12:00 pm");
+  });
+
+  test("no offset: the band alone", () => {
+    expect(localMoment(Date.parse("2026-10-11T16:06:00Z"), -118)).toEqual({ band: "morning" });
   });
 });

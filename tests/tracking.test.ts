@@ -366,7 +366,7 @@ describe("generateTrackNarrative", () => {
     expect(result.usage).toEqual({ prompt_tokens: 100, completion_tokens: 50 });
     const callArgs = vi.mocked(chatCompletion).mock.calls[0][0];
     const sysMsg = callArgs.req.messages.find((m) => m.role === "system");
-    expect(sysMsg?.content).toContain("tracking session");
+    expect(sysMsg?.content).toContain("This entry covers the time from setting out to finishing");
   });
 
   test("throws NarrativeError when LLM returns no content", async () => {
@@ -528,6 +528,7 @@ describe("publishTrackPost — published location (#223)", () => {
     precision: string,
     endPlace?: string,
     posts?: { title: string; url: string }[],
+    sampling?: Parameters<typeof publishTrackPost>[0]["sampling"],
   ): Promise<string> {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
@@ -548,11 +549,12 @@ describe("publishTrackPost — published location (#223)", () => {
       startPlace: endPlace,
       endPlace,
       posts,
+      sampling,
       env: makeTestEnv({ JOURNAL_LOCATION_PRECISION: precision }),
     });
     const body = JSON.parse((fetchMock.mock.calls[1][1]?.body ?? "{}") as string);
     fetchMock.mockRestore();
-    return atob(body.content);
+    return new TextDecoder().decode(Uint8Array.from(atob(body.content), (c) => c.charCodeAt(0)));
   }
 
   const POSTS = [
@@ -564,18 +566,51 @@ describe("publishTrackPost — published location (#223)", () => {
     const md = await publishedMarkdown(MOVING_METRICS, "3", "Avalon, CA", POSTS);
     expect(
       md.endsWith(
-        "B\n\n## Posts from this outing\n\n- [Sabrina Sunset](https://x.test/a)\n- [a&#92;b &#91;c&#93;](https://x.test/b)",
+        "</small>\n\n## Posts from this outing\n\n- [Sabrina Sunset](https://x.test/a)\n- [a&#92;b &#91;c&#93;](https://x.test/b)",
       ),
     ).toBe(true);
   });
 
-  test("no posts -> no section; body is the last line", async () => {
-    expect((await publishedMarkdown(MOVING_METRICS, "3", "Avalon, CA", [])).endsWith("\nB")).toBe(
-      true,
+  test("no posts -> no section; the figures line is last", async () => {
+    expect(await publishedMarkdown(MOVING_METRICS, "3", "Avalon, CA", [])).toMatch(
+      /\nB\n\n<small>[^\n]+<\/small>$/,
     );
     expect(await publishedMarkdown(MOVING_METRICS, "3", "Avalon, CA")).not.toContain(
       "Posts from this outing",
     );
+  });
+
+  test("figures line: moving, rough and stationary shapes (#393)", async () => {
+    const moving = { ...MOVING_METRICS, durationSeconds: 8100, distanceKm: 11.91 };
+    moving.elevation = { gainM: 378, lossM: 0, minM: 0, maxM: 378 };
+    expect(await publishedMarkdown(moving, "3")).toContain(
+      "\nB\n\n<small>7.4 mi · 2 h 15 min · 1,240 ft up</small>",
+    );
+    const rough = {
+      undersampled: true,
+      speedRatio: 8,
+      estimatedDistanceKm: 99,
+      maxGapSeconds: 900,
+    };
+    expect(await publishedMarkdown(moving, "3", undefined, undefined, rough)).toContain(
+      "<small>7.4+ mi (rough) · 2 h 15 min</small>",
+    );
+    const flown = {
+      ...moving,
+      distanceKm: 4000,
+      pace: { avgKmh: 270, p50Kmh: 100, p95Kmh: 880 },
+    };
+    expect(await publishedMarkdown(flown, "3")).toContain("<small>2,485.5 mi · 2 h 15 min</small>");
+    const high = { ...moving, elevation: { ...moving.elevation, gainM: 1000 } };
+    expect(await publishedMarkdown(high, "3")).toContain("· 3,281 ft up</small>");
+    for (const sampling of [undefined, rough]) {
+      expect(
+        await publishedMarkdown(STATIONARY_METRICS, "3", undefined, undefined, sampling),
+      ).toContain("\n<small>4 h 18 min</small>");
+    }
+    // Stationary by route shape alone also gets the time only.
+    const shape = { ...moving, routeShape: "stationary" as const };
+    expect(await publishedMarkdown(shape, "3")).toContain("<small>2 h 15 min</small>");
   });
 
   test("stationary session never gets the link section (D11), whatever the precision", async () => {
@@ -666,7 +701,7 @@ describe("session start window (#175 follow-up)", () => {
       .spyOn(mapshareMod, "streamMapShareTrack")
       .mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "x",
       haiku: "a\nb\nc",
@@ -723,7 +758,7 @@ describe("session start window (#175 follow-up)", () => {
     const { recordSessionStart, readSessionStart } = await import("../src/core/tracking.js");
     vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "x",
       haiku: "a\nb\nc",
@@ -788,7 +823,7 @@ describe("handleStopTrack — end to end", () => {
       ]),
     );
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Fog, 15°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Fog, 15°C" });
     const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "Fog",
       haiku: "a\nb\nc",
@@ -836,7 +871,7 @@ describe("handleStopTrack — end to end", () => {
       ]),
     );
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Fog, 15°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Fog, 15°C" });
     const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "Fog",
       haiku: "a\nb\nc",
@@ -884,7 +919,7 @@ describe("handleStopTrack — end to end", () => {
       ]),
     );
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Fog, 15°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Fog, 15°C" });
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "Alpenglow over the Sawtooth crest after a long, cold climb!",
       haiku: "a\nb\nc",
@@ -919,7 +954,7 @@ describe("handleStopTrack — end to end", () => {
     vi.spyOn(geocodeMod, "reverseGeocode")
       .mockResolvedValueOnce("Avalon, CA") // start
       .mockResolvedValueOnce("Avalon, CA"); // end
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
     const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "PCH and back",
       haiku: "a\nb\nc",
@@ -938,6 +973,7 @@ describe("handleStopTrack — end to end", () => {
       timeStamp: Date.parse("2026-05-02T16:24:30Z"),
     };
 
+    vi.spyOn(Date, "now").mockReturnValue(stopEvent.timeStamp + 60_000);
     await handleStopTrack(stopEvent, env, "idem-key-1");
 
     expect(publishSpy).toHaveBeenCalledTimes(1);
@@ -1069,7 +1105,7 @@ describe("handleStopTrack — end to end", () => {
     await seedSessionStart(env, "300052030374220", Date.parse("2026-05-02T15:51:30Z"));
     vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "PCH and back",
       haiku: "a\nb\nc",
@@ -1106,7 +1142,7 @@ describe("handleStopTrack — end to end", () => {
     await recordTrackInterval(env, "300052030374220", 14400);
     vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "PCH and back",
       haiku: "a\nb\nc",
@@ -1143,7 +1179,7 @@ describe("handleStopTrack — end to end", () => {
     await seedSessionStart(env, "300052030374220", Date.parse("2026-05-02T15:51:30Z"));
     vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "PCH and back",
       haiku: "a\nb\nc",
@@ -1173,7 +1209,7 @@ describe("handleStopTrack — end to end", () => {
     await seedSessionStart(env, "300052030374220", Date.parse("2026-05-02T15:51:30Z"));
     vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
     const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "PCH and back",
       haiku: "a\nb\nc",
@@ -1300,7 +1336,7 @@ describe("handleStopTrack — end to end", () => {
     await seedSessionStart(env, "300052030374220", Date.parse("2026-05-02T15:51:30Z"));
     vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
     vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-    vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
     vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
       title: "x",
       haiku: "a\nb\nc",
@@ -1341,7 +1377,7 @@ async function stubHappyPath(env: ReturnType<typeof makeTestEnv>) {
   await recordSessionStart(env, IMEI, Date.parse("2026-05-02T15:51:30Z"));
   vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML_E2E));
   vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-  vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+  vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
   const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
     title: "PCH and back",
     haiku: "a\nb\nc",
@@ -1689,13 +1725,16 @@ describe("handleStopTrack — track notes (#300)", () => {
     });
     await handleStopTrack(STOP_EVENT, env, "idem-300-window");
     expect(narrativeSpy.mock.calls[0][0].notes).toEqual([
-      { minutesIn: 15, text: "crossed the creek" },
-      { minutesIn: 23, text: "lunch at the saddle" },
+      { sentAt: S + 12 * 60_000, text: "crossed the creek" },
+      { sentAt: S + 20 * 60_000, text: "lunch at the saddle" },
     ]);
-    expect(narrativeSpy.mock.calls[0][0].postTitles).toEqual(["Sabrina Sunset"]);
-    expect(publishSpy.mock.calls[0][0].posts).toEqual([
-      { title: "Sabrina Sunset", url: "https://x.test/a" },
-    ]);
+    const sabrina = {
+      title: "Sabrina Sunset",
+      url: "https://x.test/a",
+      sentAt: S + 5 * 60_000,
+    };
+    expect(narrativeSpy.mock.calls[0][0].posts).toEqual([sabrina]);
+    expect(publishSpy.mock.calls[0][0].posts).toEqual([sabrina]);
     // #342: the cleanup is scoped to the closed outing, so entries outside
     // [startedAt, closedAt] (a later session's, an earlier outing's) stay.
     const left = JSON.parse((await env.TS_TRACKS.get(KEY)) as string) as {
@@ -1706,12 +1745,12 @@ describe("handleStopTrack — track notes (#300)", () => {
     expect(left.posts).toEqual([]);
   });
 
-  test("no store: narrative input carries empty notes and postTitles", async () => {
+  test("no store: narrative input carries empty notes and posts", async () => {
     const env = makeTestEnv();
     const { narrativeSpy, publishSpy } = await stubHappyPath(env);
     await handleStopTrack(STOP_EVENT, env, "idem-300-empty");
     expect(narrativeSpy.mock.calls[0][0].notes).toEqual([]);
-    expect(narrativeSpy.mock.calls[0][0].postTitles).toEqual([]);
+    expect(narrativeSpy.mock.calls[0][0].posts).toEqual([]);
     expect(publishSpy.mock.calls[0][0].posts).toEqual([]);
   });
 
@@ -1772,7 +1811,7 @@ describe("handleStopTrack — track notes (#300)", () => {
       ],
     });
     await handleStopTrack(STOP_EVENT, env, "idem-300-stationary");
-    expect(narrativeSpy.mock.calls[0][0].postTitles).toEqual(["Sabrina Sunset"]);
+    expect(narrativeSpy.mock.calls[0][0].posts?.map((x) => x.title)).toEqual(["Sabrina Sunset"]);
     expect(isStationary(publishSpy.mock.calls[0][0].metrics)).toBe(true);
   });
 
@@ -1791,8 +1830,189 @@ describe("handleStopTrack — track notes (#300)", () => {
     await handleStopTrack(STOP_EVENT, env, "idem-300-replay");
     expect(publishSpy).toHaveBeenCalledTimes(2);
     expect(publishSpy.mock.calls[1][0].posts).toEqual([
-      { title: "Sabrina Sunset", url: "https://x.test/a" },
+      { title: "Sabrina Sunset", url: "https://x.test/a", sentAt: S + 5 * 60_000 },
     ]);
     expect(await env.TS_TRACKS.get(KEY)).toBeNull();
+  });
+});
+
+describe("handleStopTrack — where the weather and the clock come from (#393)", () => {
+  const S = Date.parse("2026-05-02T15:51:30Z");
+  const C = STOP_EVENT.timeStamp;
+  const PDT = -7 * 3600;
+
+  // Start, middle and finish far apart, so each lookup is told apart by latitude.
+  const fix = (minute: number, lat: number, lon: number, velocityKmh: number) => ({
+    t: S + minute * 60_000,
+    lat,
+    lon,
+    alt: 10,
+    velocityKmh,
+    courseDeg: 0,
+    validFix: true,
+  });
+  const MOVING = [
+    fix(0, 34.011111, -118.111111, 5),
+    fix(15, 34.055555, -118.155555, 5),
+    fix(30, 34.099999, -118.199999, 5),
+  ];
+  const STILL = [
+    fix(0, 34.011111, -118.111111, 0),
+    fix(15, 34.011122, -118.111133, 0),
+    fix(30, 34.011133, -118.111144, 0),
+  ];
+  const name = (lat: number) =>
+    lat < 34.03 ? "Start Town, CA" : lat < 34.08 ? "Middle Town, CA" : "Finish Town, CA";
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(Date, "now").mockReturnValue(C + 60_000);
+    vi.mocked(sendReply).mockReset();
+    vi.mocked(sendReply).mockResolvedValue({ count: 1 });
+    vi.mocked(chatCompletion).mockReset();
+    vi.mocked(chatCompletion).mockResolvedValue({
+      id: "x",
+      choices: [
+        {
+          message: {
+            role: "assistant",
+            content: JSON.stringify({ title: "T", haiku: "a\nb\nc", body: "B" }),
+          },
+          finish_reason: "stop",
+        },
+      ],
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    });
+  });
+
+  async function run(
+    pings: typeof MOVING,
+    opts: { offsets?: (number | undefined)[]; posts?: object[]; failLookups?: boolean } = {},
+  ) {
+    const env = makeTestEnv({ JOURNAL_LOCATION_PRECISION: "3" });
+    await recordSessionStart(env, IMEI, S);
+    await putJSON(env.TS_TRACKS, `track_notes:${IMEI}`, {
+      notes: [{ id: "n1", sentAt: S + 10 * 60_000, text: "made-up note" }],
+      posts: opts.posts ?? [],
+    });
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamPings(pings));
+    vi.spyOn(geocodeMod, "reverseGeocode").mockImplementation(async (lat) =>
+      opts.failLookups ? "unknown location" : name(lat),
+    );
+    const [startOffset, endOffset] = opts.offsets ?? [PDT, PDT];
+    const weather = vi.spyOn(weatherMod, "currentWeatherDetail").mockImplementation(async (lat) => {
+      const offset = lat === pings[0].lat ? startOffset : endOffset;
+      return {
+        text: opts.failLookups
+          ? "weather unavailable"
+          : `${lat === pings.at(-1)!.lat ? "70" : "50"}°F, 4mph, clear`,
+        civil: offset === undefined ? undefined : { utcOffsetSeconds: offset },
+      };
+    });
+    let md = "";
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
+      if (init?.method !== "PUT") return new Response("not found", { status: 404 });
+      const content = (JSON.parse(init.body as string) as { content: string }).content;
+      md = new TextDecoder().decode(Uint8Array.from(atob(content), (c) => c.charCodeAt(0)));
+      return new Response(
+        JSON.stringify({ content: { sha: "a", path: "p", html_url: "x" }, commit: { sha: "c" } }),
+        { status: 200 },
+      );
+    });
+    await handleStopTrack({ ...STOP_EVENT, timeStamp: C }, env, `idem-393-${Math.random()}`);
+    const prompt = vi.mocked(chatCompletion).mock.calls[0][0].req.messages[1].content as string;
+    return { md, prompt, weather };
+  }
+
+  test("weather is read at the finish; places, location and coarsening are as before", async () => {
+    const { md, prompt, weather } = await run(MOVING);
+    expect(weather.mock.calls.map((c) => [c[0], c[1]])).toEqual([
+      [34.099999, -118.199999],
+      [34.011111, -118.111111],
+    ]);
+    expect(md).toContain('weather: "70°F, 4mph, clear"');
+    expect(md).toContain('  start_place: "Start Town, CA"');
+    expect(md).toContain('  end_place: "Finish Town, CA"');
+    expect(md).toContain('location: { lat: 34.100, lon: -118.200, place: "Finish Town, CA" }');
+    expect(md).not.toMatch(/34\.0999|118\.1999|34\.011|Middle/);
+    expect(prompt).toContain("Weather, one reading at the finish: 70°F, light wind, clear");
+    expect(prompt).toContain("From: Start Town, CA\nTo: Finish Town, CA");
+    expect(prompt).not.toMatch(/34\.\d|118\.\d|Middle/);
+    expect(prompt).toContain("Set out: Saturday, May 2, 8:51 am (morning)\nFinished: 9:21 am");
+    expect(prompt).toContain("- 9:01 am: made-up note");
+  });
+
+  test("a Stop delivered hours late does not call today's weather the finish's", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(C + 3 * 3_600_000);
+    const { md, prompt } = await run(MOVING);
+    expect(md).not.toMatch(/^weather:/m);
+    expect(prompt).not.toContain("Weather");
+    expect(prompt).toContain("Finished: 9:21 am");
+  });
+
+  test("failed lookups are left out of the page and the prompt", async () => {
+    const { md, prompt } = await run(MOVING, { failLookups: true });
+    for (const text of [md, prompt]) {
+      expect(text).not.toMatch(/unknown location|weather unavailable/);
+    }
+    expect(md).toContain("location: { lat: 34.100, lon: -118.200 }");
+  });
+
+  test("start and finish in one weather cell share a single lookup", async () => {
+    const { prompt, weather } = await run(STILL);
+    expect(weather).toHaveBeenCalledTimes(1);
+    expect(prompt).toContain("There from: Saturday, May 2, 8:51 am (morning)");
+    expect(prompt).toContain("There until: 9:21 am");
+  });
+
+  test("stationary: no coordinates anywhere in the file or the prompt", async () => {
+    const { md, prompt } = await run(STILL);
+    expect(md).toContain('location: { place: "Start Town, CA" }');
+    for (const text of [md, prompt]) {
+      expect(text).not.toMatch(/34\.\d|118\.\d|\blat\b|\blon\b/);
+    }
+    expect(prompt).toContain("Stayed in one place.");
+  });
+
+  test("captions reach the writer; old and bad captions keep the post link", async () => {
+    const post = (id: string, minute: number, extra: object) => ({
+      id,
+      sentAt: S + minute * 60_000,
+      title: `Title ${id}`,
+      url: `https://x.test/${id}`,
+      ...extra,
+    });
+    const { md, prompt } = await run(MOVING, {
+      posts: [
+        post("new", 12, { caption: "made-up\nred bridge" }),
+        post("old", 13, {}),
+        post("number", 14, { caption: 7 }),
+        post("blank", 15, { caption: "   " }),
+      ],
+    });
+    expect(prompt).toContain("- 9:03 am, with a photo or a post: made-up red bridge");
+    expect(prompt).toContain(
+      "Entries already posted along the way: Title old; Title number; Title blank",
+    );
+    for (const id of ["new", "old", "number", "blank"]) {
+      expect(md).toContain(`[Title ${id}](https://x.test/${id})`);
+    }
+    expect(md.indexOf("<small>")).toBeLessThan(md.indexOf("## Posts from this outing"));
+  });
+
+  test.each([
+    ["offsets differ", [-6 * 3600, PDT], "Set out: Saturday, May 2, 9:51 am"],
+    [
+      "no start offset",
+      [undefined, PDT],
+      "Set out: early morning\nFinished: Saturday, May 2, 9:21 am",
+    ],
+    ["no finish offset", [PDT, undefined], "Set out: Saturday, May 2, 8:51 am"],
+    ["no offset at all", [undefined, undefined], "Set out: early morning\nFinished: morning"],
+  ])("%s: the words carry no clock times", async (_label, offsets, facts) => {
+    const { prompt } = await run(MOVING, { offsets });
+    expect(prompt).toContain(facts);
+    expect(prompt).toContain("YOUR WORDS\n- made-up note");
   });
 });

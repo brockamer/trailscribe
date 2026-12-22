@@ -115,13 +115,11 @@ describe("generateNarrative — happy path", () => {
 });
 
 describe("generateNarrative — prompt composition", () => {
-  test("with lat/lon/placeName/weather → prompt includes Location + Weather lines", async () => {
+  test("with lat/lon/placeName/weather → prompt includes Place + Weather lines", async () => {
     fetchSpy.mockResolvedValueOnce(jsonResponse({ title: "T", haiku: "a\nb\nc", body: "B" }));
 
     await generateNarrative({
       note: NATALIE_NOTE,
-      lat: 37.1682,
-      lon: -118.5891,
       placeName: "Lake Sabrina, Inyo County, CA",
       weather: "Clear · 8°C · wind 12 km/h W",
       env,
@@ -132,32 +130,9 @@ describe("generateNarrative — prompt composition", () => {
       messages: Array<{ role: string; content: string }>;
     };
     const userMsg = body.messages.find((m) => m.role === "user")?.content ?? "";
-    expect(userMsg).toContain(`Note: ${NATALIE_NOTE}`);
-    // Published precision (#223): the body is public, so the model never sees
-    // coordinates finer than the frontmatter will carry.
-    expect(userMsg).toContain("Location: Lake Sabrina, Inyo County, CA (37.168, -118.589)");
-    expect(userMsg).toContain("Weather: Clear · 8°C · wind 12 km/h W");
-  });
-
-  test("JOURNAL_LOCATION_PRECISION=omit → Location line carries the place name only", async () => {
-    fetchSpy.mockResolvedValueOnce(jsonResponse({ title: "T", haiku: "a\nb\nc", body: "B" }));
-
-    await generateNarrative({
-      note: NATALIE_NOTE,
-      lat: 37.1682,
-      lon: -118.5891,
-      placeName: "Lake Sabrina, Inyo County, CA",
-      env: makeTestEnv({ ...env, JOURNAL_LOCATION_PRECISION: "omit" }),
-    });
-
-    const init = fetchSpy.mock.calls[0][1] as RequestInit;
-    const body = JSON.parse(init.body as string) as {
-      messages: Array<{ role: string; content: string }>;
-    };
-    const userMsg = body.messages.find((m) => m.role === "user")?.content ?? "";
-    expect(userMsg).toContain("Location: Lake Sabrina, Inyo County, CA");
-    expect(userMsg).not.toContain("37.");
-    expect(userMsg).not.toContain("-118");
+    expect(userMsg).toContain(`YOUR WORDS\n- ${NATALIE_NOTE}`);
+    expect(userMsg).toContain("Place: Lake Sabrina, Inyo County, CA\n");
+    expect(userMsg).toContain("Weather, one reading: Clear · 8°C · wind 12 km/h W");
   });
 
   test("without GPS → prompt OMITS Location line entirely (no '(0, 0)' placeholder)", async () => {
@@ -170,18 +145,16 @@ describe("generateNarrative — prompt composition", () => {
       messages: Array<{ role: string; content: string }>;
     };
     const userMsg = body.messages.find((m) => m.role === "user")?.content ?? "";
-    expect(userMsg).toContain(`Note: ${NATALIE_NOTE}`);
-    expect(userMsg).not.toContain("Location:");
+    expect(userMsg).toContain(`YOUR WORDS\n- ${NATALIE_NOTE}`);
+    expect(userMsg).not.toContain("Place:");
     expect(userMsg).not.toContain("0, 0");
     expect(userMsg).not.toContain("(unknown)");
   });
 
-  test("bare !post (no note, #124) → user prompt OMITS 'Note:' line; system prompt forbids invention", async () => {
+  test("bare !post (no note, #124) → user prompt OMITS YOUR WORDS; system prompt forbids invention", async () => {
     fetchSpy.mockResolvedValueOnce(jsonResponse({ title: "T", haiku: "a\nb\nc", body: "B" }));
 
     await generateNarrative({
-      lat: 37.1682,
-      lon: -118.5891,
       placeName: "Lake Sabrina, Inyo County, CA",
       weather: "Clear · 8°C · wind 12 km/h W",
       env,
@@ -194,18 +167,18 @@ describe("generateNarrative — prompt composition", () => {
     const userMsg = body.messages.find((m) => m.role === "user")?.content ?? "";
     const sysMsg = body.messages.find((m) => m.role === "system")?.content ?? "";
 
-    expect(userMsg).not.toContain("Note:");
-    expect(userMsg).toContain("Location: Lake Sabrina");
-    expect(userMsg).toContain("Weather: Clear");
+    expect(userMsg).not.toContain("YOUR WORDS");
+    expect(userMsg).toContain("Place: Lake Sabrina");
+    expect(userMsg).toContain("Weather, one reading: Clear");
 
-    expect(sysMsg).toContain("did not provide a caption");
-    expect(sysMsg.toLowerCase()).toContain("do not invent");
+    expect(sysMsg).toContain("you typed nothing");
+    expect(sysMsg).toContain("Add nothing else.");
   });
 
   test("whitespace-only note → treated as bare (no-note prompt path)", async () => {
     fetchSpy.mockResolvedValueOnce(jsonResponse({ title: "T", haiku: "a\nb\nc", body: "B" }));
 
-    await generateNarrative({ note: "   ", placeName: "X", lat: 1, lon: 2, env });
+    await generateNarrative({ note: "   ", placeName: "X", env });
 
     const init = fetchSpy.mock.calls[0][1] as RequestInit;
     const body = JSON.parse(init.body as string) as {
@@ -214,11 +187,11 @@ describe("generateNarrative — prompt composition", () => {
     const sysMsg = body.messages.find((m) => m.role === "system")?.content ?? "";
     const userMsg = body.messages.find((m) => m.role === "user")?.content ?? "";
 
-    expect(sysMsg).toContain("did not provide a caption");
-    expect(userMsg).not.toContain("Note:");
+    expect(sysMsg).toContain("you typed nothing");
+    expect(userMsg).not.toContain("YOUR WORDS");
   });
 
-  test("with-note path → system prompt is the original first-person variant", async () => {
+  test("with-note path → system prompt puts the words at the heart", async () => {
     fetchSpy.mockResolvedValueOnce(jsonResponse({ title: "T", haiku: "a\nb\nc", body: "B" }));
 
     await generateNarrative({ note: "feeling great", env });
@@ -229,21 +202,8 @@ describe("generateNarrative — prompt composition", () => {
     };
     const sysMsg = body.messages.find((m) => m.role === "system")?.content ?? "";
 
-    expect(sysMsg).not.toContain("did not provide a caption");
-    expect(sysMsg).toContain("brief notes");
-  });
-
-  test("placeName missing but lat/lon present → still omits Location (need all three)", async () => {
-    fetchSpy.mockResolvedValueOnce(jsonResponse({ title: "T", haiku: "a\nb\nc", body: "B" }));
-
-    await generateNarrative({ note: "x", lat: 37, lon: -118, env });
-
-    const init = fetchSpy.mock.calls[0][1] as RequestInit;
-    const body = JSON.parse(init.body as string) as {
-      messages: Array<{ role: string; content: string }>;
-    };
-    const userMsg = body.messages.find((m) => m.role === "user")?.content ?? "";
-    expect(userMsg).not.toContain("Location:");
+    expect(sysMsg).not.toContain("you typed nothing");
+    expect(sysMsg).toContain("YOUR WORDS are the heart of it");
   });
 });
 
@@ -339,7 +299,7 @@ describe("LLM_PROVIDER_HEADERS_JSON — analytics passthrough", () => {
 });
 
 describe("generateTrackNarrative — imperial units in LLM input (#195)", () => {
-  test("buildTrackPrompt sends mi/ft/mph; system prompt instructs US customary", async () => {
+  test("buildTrackPrompt sends rounded miles and feet; system prompt instructs US units", async () => {
     fetchSpy.mockResolvedValueOnce(jsonResponse({ title: "T", haiku: "a\nb\nc", body: "B" }));
 
     await generateTrackNarrative({
@@ -348,7 +308,7 @@ describe("generateTrackNarrative — imperial units in LLM input (#195)", () => 
         startedAt: Date.parse("2026-05-02T15:51:30Z"),
         closedAt: Date.parse("2026-05-02T16:24:30Z"),
         durationSeconds: 1980,
-        distanceKm: 10,
+        distanceKm: 8.1,
         pace: { avgKmh: 16, p50Kmh: 15, p95Kmh: 20 },
         elevation: { gainM: 100, lossM: 80, minM: 0, maxM: 100 },
         routeShape: "out-and-back",
@@ -366,19 +326,16 @@ describe("generateTrackNarrative — imperial units in LLM input (#195)", () => 
     const userMsg = body.messages.find((m) => m.role === "user")?.content ?? "";
     const sysMsg = body.messages.find((m) => m.role === "system")?.content ?? "";
 
-    // No metric units leak through to the model.
-    expect(userMsg).not.toMatch(/\bkm\b/);
-    expect(userMsg).not.toMatch(/\bkm\/h\b/);
-    expect(userMsg).not.toMatch(/\bmeters?\b/);
+    // No metric units, and no speeds, reach the model.
+    expect(userMsg).not.toMatch(/\bkm\b|km\/h|\bmeters?\b|mph/);
 
-    // Imperial values present: 10 km → 6.21 mi; 100 m → 328 ft; 16 km/h → 9.94 mph.
-    expect(userMsg).toMatch(/Distance: 6\.21 mi/);
-    expect(userMsg).toMatch(/Elevation gain: 328 ft/);
-    expect(userMsg).toMatch(/Average speed: 9\.9 mph/);
-    expect(userMsg).toMatch(/p95: 12\.4 mph/);
+    // Imperial and rounded: 10 km → 6.21 mi; 100 m → 328 ft; 80 m → 262 ft.
+    expect(userMsg).toContain("Distance: about 5 miles");
+    expect(userMsg).toContain("Climbing: about 330 feet\nDescent: about 260 feet");
+    expect(userMsg).toContain("How: on wheels, not fast, ending back at the start");
+    expect(userMsg).toContain("Time out: about 35 minutes");
 
-    // System prompt explicitly instructs imperial in the body.
-    expect(sysMsg).toMatch(/US customary units|miles, feet|mph/);
+    expect(sysMsg).toContain("US units only: miles, feet, °F.");
   });
 });
 
@@ -413,19 +370,21 @@ describe("generateTrackNarrative — under-sampled tracks (#230)", () => {
     return body.messages.find((m) => m.role === "user")?.content ?? "";
   }
 
-  test("marks distance as a lower bound and forbids inferring pauses", async () => {
+  test("leaves distance and climbing out and forbids inferring pauses", async () => {
     const msg = await userPrompt({ undersampled: true });
-    expect(msg).toMatch(/Distance: at least 0\.04 mi \(LOWER BOUND/);
-    expect(msg).toContain("about 0.31 mi");
-    expect(msg).toContain("Data quality");
-    expect(msg).toMatch(/Do not infer stopping/);
-    expect(msg).not.toMatch(/\bkm\b/);
+    expect(msg).toContain("Distance: not known.");
+    expect(msg).not.toMatch(/\d[^\n]*miles?\b|quarter mile|half a mile|a mile/);
+    expect(msg).not.toContain("Climbing");
+    const init = fetchSpy.mock.calls.at(-1)?.[1] as RequestInit;
+    const sys = (JSON.parse(init.body as string) as { messages: Array<{ content: string }> })
+      .messages[0].content;
+    expect(sys).toContain("say you stopped, rested or waited only when YOUR WORDS do");
   });
 
-  test("a well-sampled track prompt is unchanged", async () => {
+  test("a well-sampled track states the rounded distance", async () => {
     const msg = await userPrompt({ undersampled: false });
-    expect(msg).toMatch(/Distance: 0\.04 mi/);
-    expect(msg).not.toContain("Data quality");
+    expect(msg).toContain("Distance: less than a quarter mile");
+    expect(msg).not.toContain("not known");
   });
 });
 
@@ -444,40 +403,32 @@ describe("generateNarrative — bare post voice and time grounding (#240)", () =
   }
 
   test("no-note system prompt never says 'traveller' — the word leaks into the post", async () => {
-    const { sys } = await promptsFor({ placeName: "X", lat: 1, lon: 2, env });
+    const { sys } = await promptsFor({ placeName: "X", env });
     expect(sys.toLowerCase()).not.toContain("traveller");
     expect(sys.toLowerCase()).not.toContain("traveler");
   });
 
   test("no-note system prompt asks for the operator's own first-person voice, not third-person", async () => {
-    const { sys } = await promptsFor({ placeName: "X", lat: 1, lon: 2, env });
+    const { sys } = await promptsFor({ placeName: "X", env });
     expect(sys.toLowerCase()).not.toContain("third-person");
     expect(sys.toLowerCase()).not.toContain("observational");
-    expect(sys.toLowerCase()).toContain("first-person");
+    expect(sys.toLowerCase()).toContain("first person");
   });
 
   test("no-note system prompt keeps every anti-hallucination constraint", async () => {
-    const { sys } = await promptsFor({ placeName: "X", lat: 1, lon: 2, env });
-    expect(sys.toLowerCase()).toContain("do not invent activities, feelings, companions");
-    expect(sys.toLowerCase()).toContain("keep the body short rather than padding");
+    const { sys } = await promptsFor({ placeName: "X", env });
+    expect(sys).toContain("Add nothing else. No people,");
+    expect(sys).toContain("A short true entry beats a full one.");
   });
 
-  test("no-note system prompt forbids opening on coordinates and generalising about the region", async () => {
-    const { sys } = await promptsFor({ placeName: "X", lat: 1, lon: 2, env });
-    expect(sys.toLowerCase()).toContain("do not open with coordinates");
-    expect(sys.toLowerCase()).toContain("this moment");
-  });
-
-  test("no-note system prompt tells the model the time of day is fixed", async () => {
-    const { sys } = await promptsFor({ placeName: "X", lat: 1, lon: 2, env });
-    expect(sys).toContain("Local time");
+  test("system prompt ties light and sky to the local time", async () => {
+    const { sys } = await promptsFor({ placeName: "X", env });
+    expect(sys).toContain("Light and sky agree with the local time: at night it is dark.");
   });
 
   test("localTime reaches the user prompt as a 'Local time:' line", async () => {
     const { user } = await promptsFor({
       placeName: "Avalon, CA",
-      lat: 34.0,
-      lon: -118.7,
       weather: "Clear · 66°F",
       localTime: "21:17 — night",
       isNight: true,
@@ -490,8 +441,6 @@ describe("generateNarrative — bare post voice and time grounding (#240)", () =
   test("isNight adds an explicit darkness line so the model cannot read 'evening' into clear skies", async () => {
     const { user } = await promptsFor({
       placeName: "Avalon, CA",
-      lat: 34.0,
-      lon: -118.7,
       weather: "Clear · 66°F",
       localTime: "21:17 — night",
       isNight: true,
@@ -504,8 +453,6 @@ describe("generateNarrative — bare post voice and time grounding (#240)", () =
   test("a daytime localTime does not claim darkness", async () => {
     const { user } = await promptsFor({
       placeName: "Avalon, CA",
-      lat: 34.0,
-      lon: -118.7,
       localTime: "13:05 — midday",
       isNight: false,
       clockKnown: true,
@@ -518,8 +465,6 @@ describe("generateNarrative — bare post voice and time grounding (#240)", () =
   test("a civil clock time reaches the prompt as fact, not as an approximation (#274)", async () => {
     const { user } = await promptsFor({
       placeName: "Avalon, CA",
-      lat: 34.0,
-      lon: -118.7,
       localTime: "03:28 — night",
       isNight: true,
       clockKnown: true,
@@ -533,8 +478,6 @@ describe("generateNarrative — bare post voice and time grounding (#240)", () =
   test("with no clock time known, the line gives the period and forbids stating a time (#274)", async () => {
     const { user } = await promptsFor({
       placeName: "Avalon, CA",
-      lat: 34.0,
-      lon: -118.7,
       localTime: "night",
       isNight: true,
       clockKnown: false,
@@ -546,8 +489,6 @@ describe("generateNarrative — bare post voice and time grounding (#240)", () =
   test("a caller that omits clockKnown gets the safe line — no clock time asserted (#274)", async () => {
     const { user } = await promptsFor({
       placeName: "Avalon, CA",
-      lat: 34.0,
-      lon: -118.7,
       localTime: "night",
       isNight: true,
       env,
@@ -555,37 +496,14 @@ describe("generateNarrative — bare post voice and time grounding (#240)", () =
     expect(user).toMatch(/^Local time: night \(clock time unknown — state no clock time\)$/m);
   });
 
-  test("the system rule allows a clock time only when the Local time line gives one (#274)", async () => {
-    const { sys } = await promptsFor({ placeName: "X", lat: 1, lon: 2, env });
-    expect(sys).toContain("State a clock time only when the Local time line gives one");
+  test("the system rule allows a clock time only when FACTS gives one (#274)", async () => {
+    const { sys } = await promptsFor({ placeName: "X", env });
+    expect(sys).toContain("Give a clock time only when FACTS gives one");
   });
 
   test("no localTime → no 'Local time:' line (nothing fabricated)", async () => {
-    const { user } = await promptsFor({ placeName: "X", lat: 1, lon: 2, env });
+    const { user } = await promptsFor({ placeName: "X", env });
     expect(user).not.toContain("Local time");
-  });
-
-  test("bare post → Location line carries the place name only, no coordinates to open on", async () => {
-    const { user } = await promptsFor({
-      lat: 37.1682,
-      lon: -118.5891,
-      placeName: "Lake Sabrina, Inyo County, CA",
-      env,
-    });
-    expect(user).toContain("Location: Lake Sabrina, Inyo County, CA");
-    expect(user).not.toContain("37.168");
-    expect(user).not.toContain("-118.589");
-  });
-
-  test("captioned post → Location line still carries the (rounded) coordinates", async () => {
-    const { user } = await promptsFor({
-      note: NATALIE_NOTE,
-      lat: 37.1682,
-      lon: -118.5891,
-      placeName: "Lake Sabrina, Inyo County, CA",
-      env,
-    });
-    expect(user).toContain("Location: Lake Sabrina, Inyo County, CA (37.168, -118.589)");
   });
 });
 
@@ -703,94 +621,231 @@ describe("generateNarrative — provider content filter (#270)", () => {
   });
 });
 
-describe("generateTrackNarrative — operator notes (#300)", () => {
-  const TODAY_TRACK_SYSTEM = [
-    "You write field-journal entries from a backcountry tracking session. Given metrics, start/end places, and weather, produce a polished post.",
-    "Always return valid JSON matching the schema. No prose outside the JSON.",
-    "Constraints:",
-    '- "title": ≤60 characters, evocative, anchored to place + activity. No clickbait, no emoji.',
-    '- "haiku": exactly three lines separated by newlines, in 5/7/5 syllables, ≤110 characters total. Plain English, observational.',
-    '- "body": ≤3000 characters. Describe the route, place, conditions, and pace. Use long stops as paragraph breaks. Do not invent companions, motivations, or destinations not present in the metrics or place names.',
-    '- If the input carries a "Data quality" note, obey it: it means the recorded fixes are sparse, so gaps in the data are not events in the field.',
-    "- Use US customary units exclusively in the body: miles, feet, °F, mph. Never kilometers, meters, °C, or km/h. The numbers in the input are already imperial — render them in the body using the same units shown.",
-  ].join("\n");
-  const TODAY_TRACK_USER =
-    "Tracking session metrics:\n- Distance: 6.21 mi\n- Duration: 33 minutes\n- Elevation gain: 328 ft\n- Activity: bike, route shape: out-and-back\n- Average speed: 9.9 mph, p95: 12.4 mph\nStart: Avalon, CA\nEnd: Topanga, CA\nWeather: Sunny, 64°F";
-  const WITH_NOTES_BODY_LINE =
-    '- "body": ≤3000 characters. Describe the route, place, conditions, and pace. Use long stops as paragraph breaks. The operator\'s notes and the titles of posts published during the session are sources: use what they say, near the time they were sent, in your own words, and add nothing they do not say. Do not list the notes verbatim. Do not invent companions, motivations, or destinations not present in the metrics, place names, notes, or post titles.';
+const OUTING_METRICS = {
+  pingCount: 14,
+  startedAt: Date.parse("2026-10-11T16:06:00Z"),
+  closedAt: Date.parse("2026-10-11T18:21:00Z"),
+  durationSeconds: 8100,
+  distanceKm: 12,
+  pace: { avgKmh: 5, p50Kmh: 4, p95Kmh: 12 },
+  elevation: { gainM: 378, lossM: 10, minM: 0, maxM: 378 },
+  routeShape: "point-to-point",
+  activityHint: "hike",
+} as TrackNarrativeInput["metrics"];
 
-  const metrics = {
-    pingCount: 14,
-    startedAt: Date.parse("2026-05-02T15:51:30Z"),
-    closedAt: Date.parse("2026-05-02T16:24:30Z"),
-    durationSeconds: 1980,
-    distanceKm: 10,
-    pace: { avgKmh: 16, p50Kmh: 15, p95Kmh: 20 },
-    elevation: { gainM: 100, lossM: 80, minM: 0, maxM: 100 },
-    routeShape: "out-and-back",
-    activityHint: "bike",
-  } as TrackNarrativeInput["metrics"];
+const PDT = -7 * 3600;
+const at = (iso: string) => Date.parse(iso);
 
-  async function trackPrompts(extra: Partial<TrackNarrativeInput>) {
-    fetchSpy.mockResolvedValueOnce(jsonResponse({ title: "T", haiku: "a\nb\nc", body: "B" }));
-    await generateTrackNarrative({
-      metrics,
+async function sentPrompts(run: () => Promise<unknown>) {
+  fetchSpy.mockResolvedValueOnce(jsonResponse({ title: "T", haiku: "a\nb\nc", body: "B" }));
+  await run();
+  const init = fetchSpy.mock.calls.at(-1)?.[1] as RequestInit;
+  const body = JSON.parse(init.body as string) as {
+    messages: Array<{ role: string; content: string }>;
+  };
+  return { sys: body.messages[0].content, user: body.messages[1].content };
+}
+
+const outing = (extra: Partial<TrackNarrativeInput> = {}) =>
+  sentPrompts(() =>
+    generateTrackNarrative({
+      metrics: OUTING_METRICS,
       startPlace: "Avalon, CA",
       endPlace: "Topanga, CA",
-      weatherSummary: "Sunny, 64°F",
+      weatherSummary: "73°F, 4mph, clear",
+      start: {
+        band: "morning",
+        clock: "9:06 am",
+        day: "Sunday, October 11",
+        dayKey: "2026-10-11",
+      },
+      end: { band: "midday", clock: "11:21 am", day: "Sunday, October 11", dayKey: "2026-10-11" },
       env,
       ...extra,
-    });
-    const init = fetchSpy.mock.calls[0][1] as RequestInit;
-    const body = JSON.parse(init.body as string) as {
-      messages: Array<{ role: string; content: string }>;
-    };
-    return {
-      sys: body.messages.find((m) => m.role === "system")?.content ?? "",
-      user: body.messages.find((m) => m.role === "user")?.content ?? "",
-    };
-  }
-
-  test.each([
-    ["absent", {}],
-    ["empty arrays", { notes: [], postTitles: [] }],
-  ])(
-    "no notes/posts (%s): system and user prompts are byte-identical to today",
-    async (_l, extra) => {
-      const { sys, user } = await trackPrompts(extra);
-      expect(sys).toBe(TODAY_TRACK_SYSTEM);
-      expect(user).toBe(TODAY_TRACK_USER);
-    },
+    }),
   );
 
-  test("notes and post titles: appended blocks + WITH_NOTES system prompt", async () => {
-    const { sys, user } = await trackPrompts({
-      notes: [
-        { minutesIn: 12, text: "crossed the creek" },
-        { minutesIn: 47, text: "lunch at the saddle" },
-      ],
-      postTitles: ["Sabrina Sunset"],
-    });
+const NOTES = [{ sentAt: at("2026-10-11T17:18:00Z"), text: "made-up creek crossing" }];
+const POSTS = [
+  {
+    sentAt: at("2026-10-11T17:25:00Z"),
+    title: "Captioned",
+    url: "https://x.test/a",
+    caption: "made-up blue gate",
+  },
+  { sentAt: at("2026-10-11T16:25:00Z"), title: "Untold One", url: "https://x.test/b" },
+  { sentAt: at("2026-10-11T16:35:00Z"), title: "Untold Two", url: "https://x.test/c" },
+];
+
+describe("generateTrackNarrative — facts and words (#393)", () => {
+  test("states the facts in plain words", async () => {
+    const { user } = await outing();
     expect(user).toBe(
-      TODAY_TRACK_USER +
-        "\nNotes the operator sent during the session:\n- 12 min: crossed the creek\n- 47 min: lunch at the saddle\nPosts published during the session:\n- Sabrina Sunset",
+      [
+        "FACTS",
+        "How: on foot",
+        "From: Avalon, CA",
+        "To: Topanga, CA",
+        "Set out: Sunday, October 11, 9:06 am (morning)",
+        "Finished: 11:21 am (midday)",
+        "Time out: about 2 hours 15 minutes",
+        "Distance: about 7 and a half miles",
+        "Climbing: about 1,200 feet",
+        "Weather, one reading at the finish: 73°F, light wind, clear",
+      ].join("\n"),
     );
-    const expected = TODAY_TRACK_SYSTEM.split("\n");
-    expected[5] = WITH_NOTES_BODY_LINE;
-    expect(sys).toBe(expected.join("\n"));
   });
 
-  test("only a post title still switches the system prompt; no notes heading", async () => {
-    const { sys, user } = await trackPrompts({ postTitles: ["Sabrina Sunset"] });
-    expect(user.endsWith("\nPosts published during the session:\n- Sabrina Sunset")).toBe(true);
-    expect(user).not.toContain("Notes the operator");
-    expect(sys).not.toBe(TODAY_TRACK_SYSTEM);
+  test("notes and captions merge by time; only uncaptioned posts are listed by title", async () => {
+    const { user } = await outing({ notes: NOTES, posts: POSTS, wordsUtcOffsetSeconds: PDT });
+    expect(user).toContain("\nEntries already posted along the way: Untold One; Untold Two\n");
+    expect(user).not.toContain("Captioned");
+    expect(
+      user.endsWith(
+        "\n\nYOUR WORDS\n- 10:18 am: made-up creek crossing\n- 10:25 am, with a photo or a post: made-up blue gate",
+      ),
+    ).toBe(true);
   });
 
-  test("only notes: no posts heading", async () => {
-    const { sys, user } = await trackPrompts({ notes: [{ minutesIn: 3, text: "start" }] });
-    expect(user).toContain("\nNotes the operator sent during the session:\n- 3 min: start");
-    expect(user).not.toContain("Posts published");
-    expect(sys).not.toBe(TODAY_TRACK_SYSTEM);
+  test("without a shared offset the words keep their order and carry no times", async () => {
+    const { user } = await outing({ notes: NOTES, posts: POSTS });
+    expect(
+      user.endsWith(
+        "YOUR WORDS\n- made-up creek crossing\n- with a photo or a post: made-up blue gate",
+      ),
+    ).toBe(true);
+  });
+
+  test("no clock time known: the band only; a later finish date is named", async () => {
+    const bandOnly = await outing({ start: { band: "morning" }, end: { band: "midday" } });
+    expect(bandOnly.user).toContain("Set out: morning\nFinished: midday\n");
+    const nextDay = await outing({
+      end: { band: "night", clock: "1:05 am", day: "Monday, October 12", dayKey: "2026-10-12" },
+    });
+    expect(nextDay.user).toContain("Finished: Monday, October 12, 1:05 am (night)");
+  });
+
+  test("stayed in one place: no distance, climbing or shape", async () => {
+    const { user, sys } = await outing({
+      metrics: { ...OUTING_METRICS, routeShape: "stationary", activityHint: "stationary" },
+    });
+    expect(user).toContain("FACTS\nStayed in one place.\nPlace: Topanga, CA\nThere from: ");
+    expect(user).toContain("\nThere until: ");
+    expect(user).not.toMatch(/How:|Route:|From:|To:|Set out|Finished|Distance|Climbing|Descent/);
+    expect(sys).toContain("If FACTS says you stayed in one place");
+  });
+
+  test("a guess says no more than the speeds show", async () => {
+    const pace = (p95Kmh: number) => ({ ...OUTING_METRICS.pace, p95Kmh });
+    const run = { ...OUTING_METRICS, activityHint: "run" as const };
+    expect((await outing({ metrics: { ...run, pace: pace(12) } })).user).toContain(
+      "How: at a running pace\n",
+    );
+    const vehicle = await outing({ metrics: { ...run, pace: pace(45) } });
+    expect(vehicle.user).toContain("FACTS\nFrom: Avalon, CA\n");
+    const drive = { ...OUTING_METRICS, activityHint: "drive" as const };
+    const flown = await outing({ metrics: { ...drive, pace: pace(880) } });
+    expect(flown.user).toContain("How: partly by air");
+    expect(flown.user).not.toMatch(/by vehicle|Climbing|Descent/);
+    // Fast ground covered between slow fixes counts too: 12 km in 6 minutes.
+    const hidden = await outing({ metrics: { ...run, pace: pace(5), durationSeconds: 360 } });
+    expect(hidden.user).not.toMatch(/How:|running|on foot/);
+  });
+
+  test("a failed place lookup is left out, not stated as a place", async () => {
+    const both = await outing({ startPlace: "unknown location", endPlace: "unknown location" });
+    expect(both.user).not.toMatch(/unknown location|Place:|From:|To:/);
+    const one = await outing({ startPlace: "unknown location" });
+    expect(one.user).toContain("\nTo: Topanga, CA\n");
+    expect(one.user).not.toMatch(/unknown location|From:/);
+    const post = await sentPrompts(() =>
+      generateNarrative({ note: "x", placeName: "unknown location", env }),
+    );
+    expect(post.user).not.toContain("unknown location");
+  });
+
+  test("mixed activity has no How line but keeps the shape; equal places give one line", async () => {
+    const { user } = await outing({
+      metrics: { ...OUTING_METRICS, activityHint: "mixed", routeShape: "loop" },
+      endPlace: "Avalon, CA",
+    });
+    expect(user).toContain("FACTS\nRoute: ending back at the start\nPlace: Avalon, CA\n");
+    expect(user).not.toContain("How:");
+  });
+
+  test("notes are retold, not listed, and asked length follows the day", async () => {
+    const { sys } = await outing({ notes: NOTES });
+    expect(sys).toContain(
+      "Work each of YOUR WORDS in where it belongs in the day. Do not list them.",
+    );
+    expect(sys).toContain('"body": at most 1200 characters.');
+    const init = fetchSpy.mock.calls.at(-1)?.[1] as RequestInit;
+    const req = JSON.parse(init.body as string) as {
+      response_format: { json_schema: { schema: { properties: { body: object } } } };
+    };
+    expect(req.response_format.json_schema.schema.properties.body).toEqual({
+      type: "string",
+      maxLength: 1200,
+    });
+  });
+
+  test("a 2,000-character body is still accepted", async () => {
+    fetchSpy.mockResolvedValueOnce(
+      jsonResponse({ title: "T", haiku: "a\nb\nc", body: "x".repeat(2000) }),
+    );
+    const out = await generateTrackNarrative({ metrics: OUTING_METRICS, env });
+    expect(out.body).toHaveLength(2000);
+  });
+});
+
+describe("writer prompts carry no telemetry vocabulary (#393)", () => {
+  const BANNED = [
+    "operator",
+    "traveller",
+    "traveler",
+    "session",
+    "tracker",
+    "tracking",
+    "fixes",
+    "p95",
+    "percentile",
+    "metrics",
+    "data",
+    "record",
+    "point-to-point",
+    "coordinates",
+  ];
+  const sparse = { undersampled: true, speedRatio: 8, estimatedDistanceKm: 30, maxGapSeconds: 900 };
+
+  test("every system and user prompt is clean", async () => {
+    const built = [
+      await sentPrompts(() =>
+        generateNarrative({
+          note: "made-up note",
+          placeName: "Avalon, CA",
+          weather: "60°F, 1mph, fog",
+          localTime: "night",
+          isNight: true,
+          env,
+        }),
+      ),
+      await sentPrompts(() => generateNarrative({ env })),
+      await outing({ notes: NOTES, posts: POSTS, sampling: sparse }),
+    ];
+    for (const activityHint of ["walk", "hike", "run", "bike", "drive", "mixed", "stationary"]) {
+      for (const routeShape of ["point-to-point", "out-and-back", "loop", "stationary"]) {
+        built.push(
+          await outing({
+            metrics: { ...OUTING_METRICS, activityHint, routeShape } as typeof OUTING_METRICS,
+          }),
+        );
+      }
+    }
+    for (const { sys, user } of built) {
+      const text = `${sys}\n${user}`.toLowerCase();
+      for (const word of BANNED) expect(text).not.toContain(word);
+      // One shared voice section.
+      expect(sys.startsWith("You keep an outdoor journal")).toBe(true);
+    }
   });
 });

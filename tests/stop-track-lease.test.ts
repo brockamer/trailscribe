@@ -72,7 +72,7 @@ async function stubHappyPath(env: Env) {
   await recordSessionStart(env, IMEI, Date.parse("2026-05-02T15:51:30Z"));
   vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamStub(FIXTURE_KML));
   vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-  vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+  vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
   const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
     title: "PCH and back",
     haiku: "a\nb\nc",

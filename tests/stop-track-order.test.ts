@@ -107,7 +107,7 @@ beforeEach(() => {
     .spyOn(mapshareMod, "streamMapShareTrack")
     .mockImplementation(streamStub(FIXTURE_KML));
   vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-  vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+  vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
   narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
     title: "PCH and back",
     haiku: "a\nb\nc",
@@ -624,7 +624,7 @@ describe("Stop and Start out of order: final batch (#342)", () => {
     await deliver([stop(T)]);
     expect(narrativeSpy.mock.calls[0][0].notes?.map((n) => n.text)).toEqual(["old"]);
     expect(publishSpy.mock.calls[0][0].posts).toEqual([
-      { title: "Old post", url: "https://x.test/old" },
+      { title: "Old post", url: "https://x.test/old", sentAt: T - 60_000 },
     ]);
   });
 });

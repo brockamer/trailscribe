@@ -276,7 +276,11 @@ describe("#124 bare !post — narrative built from metadata, no caption", () => 
     fetchSpy = makeFetchRouter([
       {
         match: (u) => u.includes("nominatim.openstreetmap.org"),
-        respond: () => jsonResponse({ display_name: "Lake Sabrina, Inyo County, Washington" }),
+        respond: () =>
+          jsonResponse({
+            display_name: "Lake Sabrina, Inyo County, Washington",
+            address: { county: "Inyo County", state: "Washington" },
+          }),
       },
       {
         match: (u) => u.includes("api.open-meteo.com"),
@@ -319,10 +323,10 @@ describe("#124 bare !post — narrative built from metadata, no caption", () => 
     };
     const sysMsg = orBody.messages.find((m) => m.role === "system")?.content ?? "";
     const userMsg = orBody.messages.find((m) => m.role === "user")?.content ?? "";
-    expect(sysMsg).toContain("did not provide a caption");
-    expect(userMsg).not.toContain("Note:");
-    expect(userMsg).toMatch(/^Location: /m);
-    expect(userMsg).toMatch(/^Weather: /m);
+    expect(sysMsg).toContain("you typed nothing");
+    expect(userMsg).not.toContain("YOUR WORDS");
+    expect(userMsg).toMatch(/^Place: /m);
+    expect(userMsg).toMatch(/^Weather, one reading: /m);
   });
 
   async function barePostUserPrompt(

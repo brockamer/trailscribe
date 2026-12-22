@@ -156,7 +156,7 @@ beforeEach(() => {
     .spyOn(mapshareMod, "streamMapShareTrack")
     .mockImplementation(streamStub(FIXTURE_KML));
   vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
-  vi.spyOn(weatherMod, "currentWeather").mockResolvedValue("Sunny, 18°C");
+  vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 18°C" });
   narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
     title: "PCH and back",
     haiku: "a\nb\nc",
@@ -759,7 +759,7 @@ describe("tiny trips (#350)", () => {
     await deliver([start(T0)]);
     await stopWith(kmlOf([near(0), near(90)]));
     expect(geocodeMod.reverseGeocode).not.toHaveBeenCalled();
-    expect(weatherMod.currentWeather).not.toHaveBeenCalled();
+    expect(weatherMod.currentWeatherDetail).not.toHaveBeenCalled();
   });
 
   test("90 s and 0.5 km posts", async () => {

@@ -1,12 +1,28 @@
 import { z } from "zod";
-import { journalLocationPrecision, type Env } from "../env.js";
+import type { Env } from "../env.js";
 import { chatCompletion } from "../adapters/ai/openrouter.js";
 import { log } from "../adapters/logging/worker-logs.js";
 import type { LedgerUsage } from "./ledger.js";
 import type { ProviderWatch } from "./types.js";
-import type { SamplingAssessment, TrackMetrics } from "./track-metrics.js";
-import type { TrackPromptNote } from "./track-notes.js";
-import { kmhToMph, kmToMi, mToFt } from "./units.js";
+import { localMoment, type LocalMoment } from "./localtime.js";
+import {
+  plainWeather,
+  spokenDuration,
+  spokenFeet,
+  spokenMiles,
+  knownPlace,
+} from "./plain-words.js";
+import {
+  flewPartWay,
+  topKmh,
+  outingSeconds,
+  type ActivityHint,
+  type RouteShape,
+  type SamplingAssessment,
+  type TrackMetrics,
+} from "./track-metrics.js";
+import type { TrackPromptNote, TrackPromptPost } from "./track-notes.js";
+import { kmToMi, mToFt } from "./units.js";
 
 /**
  * Narrative module — composes a `!post` event into a structured blog post via
@@ -25,13 +41,10 @@ import { kmhToMph, kmToMi, mToFt } from "./units.js";
 export interface NarrativeInput {
   /**
    * The user's note text from `!post <note>`. Omitted for bare `!post` (#124),
-   * in which case the LLM constructs the narrative purely from enrichment
-   * context (lat/lon/placeName/weather) and is given a no-note system prompt
-   * that explicitly forbids inventing activities or feelings.
+   * in which case the LLM writes from the enrichment facts alone, with the
+   * no-words system prompt.
    */
   note?: string;
-  lat?: number;
-  lon?: number;
   /** Reverse-geocoded place name (P1-09). Optional — omitted prompt when absent. */
   placeName?: string;
   /** Weather summary (P1-10). Optional — omitted prompt when absent. */
@@ -88,39 +101,54 @@ const PostContentSchema = z.object({
 });
 
 /**
- * The system prompt drives tone and the hard caps. The schema enforces the
- * length caps server-side; the prompt is what makes the model actually *try*
- * to stay within them and to match the user's voice.
+ * The one voice all journal writing uses (#393). Each system prompt is this
+ * plus one tail: a post with words, a post without, or an outing.
  */
-const SYSTEM_PROMPT_POST_WITH_NOTE = [
-  "You write short field-journal entries from a backcountry traveller's brief notes.",
-  "Always return valid JSON matching the schema. No prose outside the JSON.",
-  "Constraints:",
-  '- "title": ≤ 60 characters, evocative, no clickbait, no emoji.',
-  '- "haiku": exactly three lines separated by newlines, in 5/7/5 syllables, ≤ 110 characters total (count strictly — including spaces and newlines). Plain English. No formatting marks.',
-  '- "body": ≤ 500 characters. Match the voice and tone of the input note. First-person if the note is first-person; observational if observational. Do not invent specifics not implied by the note, place, or weather context.',
+const JOURNAL_VOICE = [
+  "You keep an outdoor journal, and you are writing in it at the end of the day. You were there. Below is what you know: FACTS, and YOUR WORDS when you typed any along the way.",
+  "",
+  "VOICE",
+  '- First person. Say "I", and let many sentences drop the subject ("Set out late."). Say "we" only when YOUR WORDS mention company.',
+  "- Clipped, plain and dry. Concrete words, short sentences, fragments. Understate.",
+  "- One or two figures of speech, each resting on something true below.",
+  "- Write about the day: the ground, the weather, the hours, your body. How any of it was measured or written down is not part of the day.",
+  "- Start in the middle of things. Stop on one of the facts, plainly said: not on a closing gesture, a summary, a lesson or advice.",
+  "",
+  "TRUTH",
+  "- Everything in FACTS and YOUR WORDS is true.",
+  "- You may say how those facts feel: that heat, cold or wind, the light or dark of that hour, legs after that much climbing, a back after that many hours of sitting.",
+  "- Add nothing else. No people, animals, plants, landmarks, roads, views, sounds or smells. No clothes or gear. No stops, pauses, gestures or small actions, and no events, thoughts, reasons or destinations that are not below.",
+  "- Retell YOUR WORDS, never quote them. Keep the meaning and the attitude, change the wording. Keep them small: add no detail around them, and where they are unclear, say less instead of guessing.",
+  "- The weather is one reading at one moment. Do not stretch it over the whole day.",
+  "- Light and sky agree with the local time: at night it is dark. Give a clock time only when FACTS gives one and the hour matters.",
+  "- Last, check each sentence. If it tells something you did, saw or had, and that is not below, cut it. A short true entry beats a full one.",
+  "",
+  "NUMBERS",
+  "- Three at most, rounded, the way people say them aloud. US units only: miles, feet, °F. No speeds unless YOUR WORDS give one.",
+  "",
+  "FORM",
+  "- Answer with one JSON object that fits the schema, and no text around it.",
+  '- "title": 60 characters or fewer. What you would write under a photo of the day. No emoji.',
+  '- "haiku": exactly three lines separated by newlines, 5/7/5 syllables, 110 characters or fewer in total. One image from the facts, no numbers.',
 ].join("\n");
 
-/**
- * No-note variant for bare `!post` (#124). The operator sent no caption, so the
- * LLM must construct the narrative purely from enrichment context (location,
- * weather, time). It is the operator's own journal, so the voice is first-person
- * present and sparse (#240) — never a third-person bulletin about "a traveller".
- * The model is explicitly forbidden from inventing activities, feelings, or
- * specifics not present in the metadata — a stronger constraint than the
- * with-note prompt because there's no anchoring caption to ground it. Do not
- * reintroduce words like "traveller" or "observational": the model echoes the
- * prompt's own vocabulary into the post.
- */
-const SYSTEM_PROMPT_POST_NO_NOTE = [
-  "You write short field-journal entries in the operator's own voice: first-person, present tense, plain and sparse. The operator did not provide a caption — say what is true about this place and moment from the metadata alone, as the operator would note it in their own journal.",
-  "Always return valid JSON matching the schema. No prose outside the JSON.",
-  "Constraints:",
-  '- "title": ≤ 60 characters, evocative, no clickbait, no emoji. Anchor to the place name or weather, not to invented activities.',
-  '- "haiku": exactly three lines separated by newlines, in 5/7/5 syllables, ≤ 110 characters total (count strictly — including spaces and newlines). Plain English. No formatting marks. Anchor to observable detail (place, weather, time, terrain).',
-  '- "body": ≤ 500 characters. First-person present, like a private journal line, not a weather report. Do not invent activities, feelings, companions, or specifics that are not present in the location or weather context. If context is sparse, keep the body short rather than padding.',
-  "- Do not open with coordinates. Describe this moment, not what is typical for the region or season.",
-  '- A "Local time" line, when present, fixes the time of day: make the light and sky agree with it, and never describe daylight, sunset or evening when it says night. State a clock time only when the Local time line gives one; otherwise name only the part of the day.',
+const POST_WITH_WORDS = [
+  "This entry is one moment, and YOUR WORDS are the heart of it. Bring in the place, the hour or the weather only where they add to it.",
+  '- "body": at most 500 characters.',
+].join("\n");
+
+const POST_NO_WORDS = [
+  "This entry is one moment, and you typed nothing. Describe where you are, the hour and the weather, in two to four short sentences. Fewer is fine. Do not guess what you were doing there.",
+  '- "body": at most 300 characters.',
+].join("\n");
+
+const OUTING = [
+  "This entry covers the time from setting out to finishing, told in the order it happened.",
+  "- Length follows the day. A drive, run or walk of an hour or less gets one paragraph of two to four sentences. So does a longer one with little to tell. A big day, or one with YOUR WORDS, gets up to three short paragraphs.",
+  "- Work each of YOUR WORDS in where it belongs in the day. Do not list them.",
+  "- If FACTS says the distance is not known, leave distance out and do not mention that it is missing. A stretch you know nothing about says nothing about what you did: say you stopped, rested or waited only when YOUR WORDS do.",
+  "- If FACTS says you stayed in one place, write two or three sentences about the place, the weather and how long. That is the whole entry.",
+  '- "body": at most 1200 characters.',
 ].join("\n");
 
 /** Model used when `LLM_MODEL` is empty (#263). */
@@ -247,7 +275,7 @@ async function runNarrativeCall<T>(
 
 export async function generateNarrative(input: NarrativeInput): Promise<NarrativeOutput> {
   const userPrompt = buildUserPrompt(input);
-  const systemPrompt = hasNote(input) ? SYSTEM_PROMPT_POST_WITH_NOTE : SYSTEM_PROMPT_POST_NO_NOTE;
+  const systemPrompt = `${JOURNAL_VOICE}\n\n${hasNote(input) ? POST_WITH_WORDS : POST_NO_WORDS}`;
 
   const { data, usage } = await runNarrativeCall({
     env: input.env,
@@ -264,42 +292,22 @@ export async function generateNarrative(input: NarrativeInput): Promise<Narrativ
   return { title: data.title, haiku: data.haiku, body: data.body, usage };
 }
 
-/** True when the operator supplied a non-blank caption (bare posts have none). */
+/** True when the post came with a non-blank note (bare posts have none). */
 function hasNote(input: NarrativeInput): boolean {
   return input.note !== undefined && input.note.trim().length > 0;
 }
 
 /**
- * Compose the user-facing prompt. When lat/lon/placeName/weather are absent
- * (no GPS fix or geocode/weather lookup failed upstream), those lines are
- * omitted entirely — no "(unknown)" or "(0,0)" placeholders that would steer
- * the model toward synthesising location-specific detail.
- *
- * Bare `!post` (#124) supplies no `note` — the `Note:` line is omitted and the
- * model relies on the no-note system prompt + enrichment lines below.
+ * The post's facts and words. A fact that is absent (no GPS fix, a failed
+ * geocode or weather lookup) gets no line, never a placeholder that would steer
+ * the model toward invented detail. Coordinates are never sent (#393).
  */
 function buildUserPrompt(input: NarrativeInput): string {
-  const lines: string[] = [];
-
-  if (hasNote(input)) {
-    lines.push(`Note: ${input.note}`);
-  }
-
-  if (input.placeName !== undefined && input.lat !== undefined && input.lon !== undefined) {
-    // The body is published, so the model never sees finer coordinates than the frontmatter carries.
-    // A bare post (#240) sees the place name only: given raw lat/lon the model opens the body on
-    // them. The captioned post keeps them — the caption anchors its voice.
-    const p = journalLocationPrecision(input.env);
-    lines.push(
-      p === "omit" || !hasNote(input)
-        ? `Location: ${input.placeName}`
-        : `Location: ${input.placeName} (${input.lat.toFixed(p)}, ${input.lon.toFixed(p)})`,
-    );
-  }
-
-  if (input.weather !== undefined) {
-    lines.push(`Weather: ${input.weather}`);
-  }
+  const lines: string[] = ["FACTS"];
+  const placeName = knownPlace(input.placeName);
+  if (placeName !== undefined) lines.push(`Place: ${placeName}`);
+  const weather = plainWeather(input.weather);
+  if (weather !== undefined) lines.push(`Weather, one reading: ${weather}`);
 
   if (input.localTime !== undefined && input.localTime.length > 0) {
     lines.push(
@@ -310,6 +318,7 @@ function buildUserPrompt(input: NarrativeInput): string {
     if (input.isNight) lines.push("It is dark outside: no daylight, sunset or evening light.");
   }
 
+  if (hasNote(input)) lines.push("", "YOUR WORDS", `- ${input.note}`);
   return lines.join("\n");
 }
 
@@ -319,19 +328,27 @@ function buildUserPrompt(input: NarrativeInput): string {
 
 export interface TrackNarrativeInput {
   metrics: TrackMetrics;
-  /** When `undersampled`, the prompt marks distance as a lower bound (#230). */
+  /** When `undersampled`, the prompt carries no distance or climbing (#230, #393). */
   sampling?: SamplingAssessment;
   startPlace?: string;
   endPlace?: string;
-  midpointPlace?: string;
+  /** One reading at the finish. */
   weatherSummary?: string;
+  /** Local time at the first and last fix. */
+  start?: LocalMoment;
+  end?: LocalMoment;
+  /**
+   * Offset for the clock times beside notes and captions. Set only when start
+   * and finish share one; absent, the words keep their order without times.
+   */
+  wordsUtcOffsetSeconds?: number;
   env: Env;
   /** Credit watch for this request; absent outside a request (#272). */
   watch?: ProviderWatch;
-  /** In-window operator notes, oldest first; minutesIn is from the track_start startedAt (#300). */
+  /** In-window `!note` texts, oldest first (#300). */
   notes?: readonly TrackPromptNote[];
-  /** Titles of !post/!postimg posts published in the window, oldest first (#300). */
-  postTitles?: readonly string[];
+  /** `!post`/`!postimg` posts published in the window, oldest first (#300). */
+  posts?: readonly TrackPromptPost[];
 }
 
 const TRACK_NARRATIVE_SCHEMA = {
@@ -342,66 +359,31 @@ const TRACK_NARRATIVE_SCHEMA = {
     properties: {
       title: { type: "string", maxLength: 60 },
       haiku: { type: "string", maxLength: 110 },
-      body: { type: "string", maxLength: 3000 },
+      body: { type: "string", maxLength: 1200 },
     },
     required: ["title", "haiku", "body"],
     additionalProperties: false,
   },
 } as const;
 
+// The cap is above the asked 1200 so an overlong body publishes rather than
+// failing a post sent from the field.
 const TrackContentSchema = z.object({
   title: z.string().min(1).max(60),
   haiku: z.string().min(1).max(110),
   body: z.string().min(1).max(3000),
 });
 
-const TRACK_BODY_LINE_TODAY =
-  '- "body": ≤3000 characters. Describe the route, place, conditions, and pace. Use long stops as paragraph breaks. Do not invent companions, motivations, or destinations not present in the metrics or place names.';
-
-const TRACK_BODY_LINE_WITH_NOTES =
-  '- "body": ≤3000 characters. Describe the route, place, conditions, and pace. Use long stops as paragraph breaks. The operator\'s notes and the titles of posts published during the session are sources: use what they say, near the time they were sent, in your own words, and add nothing they do not say. Do not list the notes verbatim. Do not invent companions, motivations, or destinations not present in the metrics, place names, notes, or post titles.';
-
-/** The track system prompt over its shared lines; only the "body" line varies. */
-function trackSystemPrompt(bodyLine: string): string {
-  return [
-    "You write field-journal entries from a backcountry tracking session. Given metrics, start/end places, and weather, produce a polished post.",
-    "Always return valid JSON matching the schema. No prose outside the JSON.",
-    "Constraints:",
-    '- "title": ≤60 characters, evocative, anchored to place + activity. No clickbait, no emoji.',
-    '- "haiku": exactly three lines separated by newlines, in 5/7/5 syllables, ≤110 characters total. Plain English, observational.',
-    bodyLine,
-    '- If the input carries a "Data quality" note, obey it: it means the recorded fixes are sparse, so gaps in the data are not events in the field.',
-    "- Use US customary units exclusively in the body: miles, feet, °F, mph. Never kilometers, meters, °C, or km/h. The numbers in the input are already imperial — render them in the body using the same units shown.",
-  ].join("\n");
-}
-
-/**
- * Third system-prompt variant alongside SYSTEM_PROMPT_POST_WITH_NOTE and
- * SYSTEM_PROMPT_POST_NO_NOTE. Used for closed Garmin tracking sessions.
- * Body cap is 3000 chars (vs 500 for !post). Explicitly forbids inventing
- * specifics not present in metrics or place names. A fourth variant,
- * SYSTEM_PROMPT_TRACK_WITH_NOTES, replaces only the "body" line when the
- * session has operator notes or post titles (#300).
- */
-const SYSTEM_PROMPT_TRACK = trackSystemPrompt(TRACK_BODY_LINE_TODAY);
-
-/** Track prompt used when the session has notes or post titles (#300). */
-const SYSTEM_PROMPT_TRACK_WITH_NOTES = trackSystemPrompt(TRACK_BODY_LINE_WITH_NOTES);
-
-function hasTrackNotes(input: TrackNarrativeInput): boolean {
-  return (input.notes?.length ?? 0) > 0 || (input.postTitles?.length ?? 0) > 0;
-}
-
 /**
  * Generate a structured journal-post narrative from a closed tracking session.
  * Returns the same `NarrativeOutput` shape as `generateNarrative` so the
- * publish layer can treat all three variants uniformly.
+ * publish layer can treat both alike.
  */
 export async function generateTrackNarrative(input: TrackNarrativeInput): Promise<NarrativeOutput> {
   const { data, usage } = await runNarrativeCall({
     env: input.env,
     model: input.env.LLM_MODEL || DEFAULT_MODEL,
-    systemPrompt: hasTrackNotes(input) ? SYSTEM_PROMPT_TRACK_WITH_NOTES : SYSTEM_PROMPT_TRACK,
+    systemPrompt: `${JOURNAL_VOICE}\n\n${OUTING}`,
     userPrompt: buildTrackPrompt(input),
     responseSchema: TRACK_NARRATIVE_SCHEMA,
     zodSchema: TrackContentSchema,
@@ -413,40 +395,126 @@ export async function generateTrackNarrative(input: TrackNarrativeInput): Promis
   return { title: data.title, haiku: data.haiku, body: data.body, usage };
 }
 
+/**
+ * What the speed-band guess may claim: the writer is told FACTS is true, so
+ * each phrase says no more than the speeds show (#393).
+ */
+const HOW_WORDS: Record<ActivityHint, string | undefined> = {
+  walk: "on foot",
+  hike: "on foot",
+  run: "at a running pace",
+  bike: "on wheels, not fast",
+  drive: "by vehicle, at least part of the way",
+  mixed: undefined,
+  stationary: undefined,
+};
+
+/** Anything faster than this (12 mph) was not all on foot. */
+const ON_FOOT_MAX_KMH = 20;
+
+/**
+ * How the outing moved, or undefined when the speeds do not say. A walking or
+ * running band with faster stretches is a slow or mixed ride, not a run.
+ */
+function howWords(m: TrackMetrics): string | undefined {
+  if (flewPartWay(m)) return "partly by air";
+  const onFoot = m.activityHint === "walk" || m.activityHint === "hike" || m.activityHint === "run";
+  if (onFoot && topKmh(m) > ON_FOOT_MAX_KMH) return undefined;
+  return HOW_WORDS[m.activityHint];
+}
+
+/**
+ * `routeShape` cannot tell a loop from a retraced path, so both closed shapes
+ * read the same. "point-to-point" only means the ends are over 100 m apart, so
+ * it claims nothing; From and To cover a real one-way trip.
+ */
+const SHAPE_WORDS: Record<RouteShape, string | undefined> = {
+  "point-to-point": undefined,
+  "out-and-back": "ending back at the start",
+  loop: "ending back at the start",
+  stationary: undefined,
+};
+
 function buildTrackPrompt(input: TrackNarrativeInput): string {
   const m = input.metrics;
-  const lines: string[] = [];
-  lines.push("Tracking session metrics:");
-  const sparse = input.sampling?.undersampled ? input.sampling : undefined;
-  if (sparse) {
-    lines.push(
-      `- Distance: at least ${kmToMi(m.distanceKm).toFixed(2)} mi (LOWER BOUND; the device's own speeds imply about ${kmToMi(sparse.estimatedDistanceKm).toFixed(2)} mi)`,
-    );
+  const stayed = m.routeShape === "stationary" || m.activityHint === "stationary";
+  const lines: string[] = ["FACTS"];
+
+  if (stayed) {
+    lines.push("Stayed in one place.");
   } else {
-    lines.push(`- Distance: ${kmToMi(m.distanceKm).toFixed(2)} mi`);
+    const how = howWords(m);
+    const shape = SHAPE_WORDS[m.routeShape];
+    if (how !== undefined) lines.push(`How: ${[how, shape].filter(Boolean).join(", ")}`);
+    else if (shape !== undefined) lines.push(`Route: ${shape}`);
   }
-  lines.push(`- Duration: ${(m.durationSeconds / 60).toFixed(0)} minutes`);
-  lines.push(`- Elevation gain: ${mToFt(m.elevation.gainM).toFixed(0)} ft`);
-  lines.push(`- Activity: ${m.activityHint}, route shape: ${m.routeShape}`);
-  lines.push(
-    `- Average speed: ${kmhToMph(m.pace.avgKmh).toFixed(1)} mph, p95: ${kmhToMph(m.pace.p95Kmh).toFixed(1)} mph`,
-  );
-  if (sparse) {
-    lines.push(
-      `Data quality: the tracker recorded only ${m.pingCount} fixes, up to ${Math.round(sparse.maxGapSeconds / 60)} minutes apart. The distance above is a lower bound and gaps between fixes are recording artifacts, not pauses. Do not infer stopping, resting, or standing still from the duration or the short distance, and do not present the distance as exact. Say plainly that the track is sparse.`,
-    );
+
+  const startPlace = knownPlace(input.startPlace);
+  const endPlace = knownPlace(input.endPlace);
+  if (stayed || startPlace === endPlace) {
+    const place = endPlace || startPlace;
+    if (place) lines.push(`Place: ${place}`);
+  } else {
+    if (startPlace) lines.push(`From: ${startPlace}`);
+    if (endPlace) lines.push(`To: ${endPlace}`);
   }
-  if (input.startPlace) lines.push(`Start: ${input.startPlace}`);
-  if (input.endPlace) lines.push(`End: ${input.endPlace}`);
-  if (input.midpointPlace) lines.push(`Midpoint: ${input.midpointPlace}`);
-  if (input.weatherSummary) lines.push(`Weather: ${input.weatherSummary}`);
-  if (input.notes && input.notes.length > 0) {
-    lines.push("Notes the operator sent during the session:");
-    for (const n of input.notes) lines.push(`- ${n.minutesIn} min: ${n.text}`);
+
+  const { start, end } = input;
+  if (start) lines.push(`${stayed ? "There from" : "Set out"}: ${momentWords(start, true)}`);
+  if (end) {
+    const label = stayed ? "There until" : "Finished";
+    lines.push(`${label}: ${momentWords(end, end.dayKey !== start?.dayKey)}`);
   }
-  if (input.postTitles && input.postTitles.length > 0) {
-    lines.push("Posts published during the session:");
-    for (const t of input.postTitles) lines.push(`- ${t}`);
+  lines.push(`${stayed ? "Time there" : "Time out"}: ${spokenDuration(outingSeconds(m))}`);
+
+  if (!stayed) {
+    if (input.sampling?.undersampled) {
+      lines.push("Distance: not known.");
+    } else {
+      lines.push(`Distance: ${spokenMiles(kmToMi(m.distanceKm))}`);
+      // An aircraft's altitude is not climbing.
+      if (!flewPartWay(m)) {
+        const up = spokenFeet(mToFt(m.elevation.gainM));
+        const down = spokenFeet(mToFt(m.elevation.lossM));
+        if (up) lines.push(`Climbing: ${up}`);
+        if (down) lines.push(`Descent: ${down}`);
+      }
+    }
+  }
+
+  const weather = plainWeather(input.weatherSummary);
+  if (weather !== undefined) lines.push(`Weather, one reading at the finish: ${weather}`);
+
+  const posts = input.posts ?? [];
+  const titles = posts.filter((p) => p.caption === undefined).map((p) => p.title);
+  if (titles.length > 0) lines.push(`Entries already posted along the way: ${titles.join("; ")}`);
+
+  const words = [
+    ...(input.notes ?? []).map((n) => ({ sentAt: n.sentAt, text: n.text, posted: false })),
+    ...posts.flatMap((p) =>
+      p.caption === undefined ? [] : [{ sentAt: p.sentAt, text: p.caption, posted: true }],
+    ),
+  ].sort((a, b) => a.sentAt - b.sentAt);
+  if (words.length > 0) {
+    lines.push("", "YOUR WORDS");
+    const offset = input.wordsUtcOffsetSeconds;
+    for (const w of words) {
+      const clock =
+        offset === undefined
+          ? undefined
+          : localMoment(w.sentAt, 0, { utcOffsetSeconds: offset }).clock;
+      const label = [clock, w.posted ? "with a photo or a post" : undefined]
+        .filter(Boolean)
+        .join(", ");
+      lines.push(label ? `- ${label}: ${w.text}` : `- ${w.text}`);
+    }
   }
   return lines.join("\n");
+}
+
+/** `"Sunday, October 11, 9:06 am (morning)"`, or the band alone with no clock time. */
+function momentWords(m: LocalMoment, withDay: boolean): string {
+  if (m.clock === undefined) return m.band;
+  const when = withDay && m.day !== undefined ? `${m.day}, ${m.clock}` : m.clock;
+  return `${when} (${m.band})`;
 }

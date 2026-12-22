@@ -1,9 +1,12 @@
 import { journalLocationPrecision, type Env, type LocationPrecision } from "../../env.js";
 import {
+  flewPartWay,
   isStationary,
+  outingSeconds,
   type SamplingAssessment,
   type TrackMetrics,
 } from "../../core/track-metrics.js";
+import { exactDuration } from "../../core/plain-words.js";
 import { formatHaiku, kmToMi, mToFt } from "../../core/units.js";
 import type { TrackPostLink } from "../../core/track-notes.js";
 
@@ -784,6 +787,7 @@ function renderTrackMarkdown(a: {
   lines.push(formatHaiku(escapeJournalText(a.haiku)));
   lines.push("");
   lines.push(escapeJournalText(a.body));
+  lines.push("", figuresLine(m, a.sampling));
   if (a.posts.length > 0) {
     lines.push("", "## Posts from this outing", "");
     // URLs are not escaped: they come from renderUrl's slug and cannot contain `)`.
@@ -794,6 +798,31 @@ function renderTrackMarkdown(a: {
     }
   }
   return lines.join("\n");
+}
+
+/**
+ * The exact figures under a track post (#393), so the prose can stay round.
+ * Built only from numbers, so it is not escaped. A stationary session gets the
+ * time alone.
+ */
+function figuresLine(m: TrackMetrics, sampling?: SamplingAssessment): string {
+  const parts = [exactDuration(outingSeconds(m))];
+  if (!isStationary(m) && m.routeShape !== "stationary") {
+    const mi = thousands(kmToMi(m.distanceKm).toFixed(1));
+    parts.unshift(sampling?.undersampled ? `${mi}+ mi (rough)` : `${mi} mi`);
+    // No climb figure where it would mislead: an aircraft's altitude is not
+    // climbing, and a gap in the track hides the climbs inside it.
+    if (!flewPartWay(m) && !sampling?.undersampled) {
+      const ft = Math.round(mToFt(m.elevation.gainM));
+      if (ft >= 50) parts.push(`${thousands(ft)} ft up`);
+    }
+  }
+  return `<small>${parts.join(" · ")}</small>`;
+}
+
+/** `34814` -> `34,814`; leaves a decimal part alone. */
+function thousands(n: number | string): string {
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))(?<!\.\d*)/g, ",");
 }
 
 function pad2(n: number): string {

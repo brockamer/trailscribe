@@ -202,7 +202,11 @@ describe("generated text is inert in every renderer (#322)", () => {
     // Generated text only: strip the renderer's own image line and link syntax.
     expectInert(split(post).body);
     expectInert(split(image).body.replace(/^!\[(.*)\]\(\/[^)]*\)$/m, "$1"));
-    expectInert(split(track).body.replace(/^- \[(.*)\]\(https:\/\/example\.test\/[^)]*\)$/m, "$1"));
+    expectInert(
+      split(track)
+        .body.replace(/^<small>.*<\/small>$/m, "")
+        .replace(/^- \[(.*)\]\(https:\/\/example\.test\/[^)]*\)$/m, "$1"),
+    );
     expect(split(image).body).toContain(
       "![Ridge &#123;% raw %} &lt;b>Night&lt;/b> &#123;&#123; x }} &#91;a&#93;(javascript:alert(5))](",
     );
@@ -327,7 +331,7 @@ describe("generated text is inert in every renderer (#322)", () => {
       `![Lake Sabrina](/trailscribe-journal/assets/images/2026-04-25-lake-sabrina.png)\n\n${tail}`,
     );
     expect(split(track).body).toBe(
-      `${tail}\n\n## Posts from this outing\n\n- [Earlier post](https://example.test/2026/05/02/p.html)`,
+      `${tail}\n\n<small>1.6 mi · 33 min · 115 ft up</small>\n\n## Posts from this outing\n\n- [Earlier post](https://example.test/2026/05/02/p.html)`,
     );
   });
 });

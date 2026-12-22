@@ -23,6 +23,8 @@ export interface TrackPostEntry {
   sentAt: number;
   title: string;
   url: string;
+  /** The words sent with the post, retold in the track post (#393). */
+  caption?: string;
 }
 
 /** The stored value under `track_notes:<imei>`. */
@@ -43,7 +45,7 @@ export type AppendPostStatus = "stored" | "duplicate" | "full" | "before_session
 
 /** A note as the track narrative prompt sees it. */
 export interface TrackPromptNote {
-  minutesIn: number;
+  sentAt: number;
   text: string;
 }
 
@@ -53,10 +55,16 @@ export interface TrackPostLink {
   url: string;
 }
 
+/** A post of the outing, with what the track narrative needs from it (#393). */
+export interface TrackPromptPost extends TrackPostLink {
+  sentAt: number;
+  caption?: string;
+}
+
 /** The notes and posts that belong to one closed track session. */
 export interface TrackOuting {
   notes: TrackPromptNote[];
-  posts: TrackPostLink[];
+  posts: TrackPromptPost[];
 }
 
 const trackNotesKey = (imei: string): string => `track_notes:${imei}`;
@@ -137,7 +145,8 @@ export async function appendTrackNote(
 
 /**
  * Append a published `!post` link to the open session's record. Same steps and
- * caveats as `appendTrackNote`; the title is cleaned with `cleanEntryText`.
+ * caveats as `appendTrackNote`; the title and caption are cleaned with
+ * `cleanEntryText`, and a blank caption is dropped.
  */
 export async function appendTrackPost(
   env: Env,
@@ -150,7 +159,13 @@ export async function appendTrackPost(
   if (post.sentAt < startedAt) return "before_session";
   if (rec.posts.some((e) => e.id === post.id)) return "duplicate";
   if (rec.posts.filter((e) => e.sentAt >= startedAt).length >= TRACK_POSTS_MAX) return "full";
-  rec.posts.push({ ...post, title: cleanEntryText(post.title) });
+  const { caption, ...entry } = post;
+  const words = cleanEntryText(caption ?? "");
+  rec.posts.push({
+    ...entry,
+    title: cleanEntryText(post.title),
+    ...(words !== "" ? { caption: words } : {}),
+  });
   await putJSON(env.TS_TRACKS, trackNotesKey(imei), rec, {
     expirationTtl: TRACK_NOTES_TTL_SECONDS,
   });
@@ -159,8 +174,8 @@ export async function appendTrackPost(
 
 /**
  * Pure. The entries sent within `[startedAt, closedAt]` (inclusive), sorted by
- * `sentAt`, each list capped at 24. Note minutes are counted from the start,
- * rounded to the nearest minute.
+ * `sentAt`, each list capped at 24. A post's unusable caption is left out; the
+ * post stays.
  */
 export function selectSessionEntries(
   record: TrackNotesRecord,
@@ -185,7 +200,7 @@ export function selectSessionEntries(
   return {
     notes: within<TrackNoteEntry>(record.notes, (e) => typeof e.text === "string")
       .slice(0, TRACK_NOTES_MAX)
-      .map((e) => ({ minutesIn: Math.round((e.sentAt - startedAt) / 60_000), text: e.text })),
+      .map((e) => ({ sentAt: e.sentAt, text: e.text })),
     posts: within<TrackPostEntry>(
       record.posts,
       (e) =>
@@ -195,7 +210,15 @@ export function selectSessionEntries(
         /^https:\/\/[^\s()]+$/.test(e.url),
     )
       .slice(0, TRACK_POSTS_MAX)
-      .map((e) => ({ title: e.title, url: e.url })),
+      .map((e) => {
+        const words = typeof e.caption === "string" ? cleanEntryText(e.caption) : "";
+        return {
+          title: e.title,
+          url: e.url,
+          sentAt: e.sentAt,
+          ...(words !== "" ? { caption: words } : {}),
+        };
+      }),
   };
 }
 

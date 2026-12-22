@@ -33,8 +33,10 @@ import { sendReply } from "../adapters/outbound/garmin-ipc-inbound.js";
 import { buildReply, SMS_MAX } from "./reply.js";
 import { recordTransaction } from "./ledger.js";
 import { log } from "../adapters/logging/worker-logs.js";
-import { reverseGeocode } from "../adapters/location/geocode.js";
-import { currentWeather } from "../adapters/location/weather.js";
+import { geocodeCell, reverseGeocode } from "../adapters/location/geocode.js";
+import { currentWeatherDetail, weatherCell } from "../adapters/location/weather.js";
+import { localMoment } from "./localtime.js";
+import { knownPlace, knownWeather } from "./plain-words.js";
 import { kmToMi, mToFt } from "./units.js";
 import {
   appendTrackPost,
@@ -264,6 +266,9 @@ export async function readOpenSession(
   const floor = Math.min(r.startedAt, lastStop?.startedAt ?? Infinity);
   return { startedAt: r.startedAt, floor };
 }
+
+/** Oldest finish for which a current weather reading may be called "at the finish" (#393). */
+const WEATHER_FRESH_MS = 2 * 3_600_000;
 
 /**
  * Best-effort (#300): when a session is open, append the post to its notes
@@ -1138,17 +1143,42 @@ export async function handleStopTrack(
     }
     const startPing = pings[0];
     const endPing = pings[pings.length - 1];
-    const midPing = pings[Math.floor(pings.length / 2)];
 
-    const [startSettled, endSettled, weatherSettled] = await Promise.allSettled([
-      reverseGeocode(startPing.lat, startPing.lon, env),
-      reverseGeocode(endPing.lat, endPing.lon, env),
-      currentWeather(midPing.lat, midPing.lon, env),
+    // The start's weather call supplies only its UTC offset and sun times (#393).
+    // In one weather cache cell a single call serves both fixes: two would race
+    // on the same KV key, and KV refuses a second write within a second.
+    const finishWeather = currentWeatherDetail(endPing.lat, endPing.lon, env);
+    const startWeather =
+      weatherCell(startPing.lat, startPing.lon) === weatherCell(endPing.lat, endPing.lon)
+        ? finishWeather
+        : currentWeatherDetail(startPing.lat, startPing.lon, env);
+    // The same race for place names: their cache cell is about 11 m.
+    const finishPlace = reverseGeocode(endPing.lat, endPing.lon, env);
+    const beginPlace =
+      geocodeCell(startPing.lat, startPing.lon) === geocodeCell(endPing.lat, endPing.lon)
+        ? finishPlace
+        : reverseGeocode(startPing.lat, startPing.lon, env);
+    const [startSettled, endSettled, weatherSettled, startWxSettled] = await Promise.allSettled([
+      beginPlace,
+      finishPlace,
+      finishWeather,
+      startWeather,
     ]);
 
-    const startPlace = startSettled.status === "fulfilled" ? startSettled.value : undefined;
-    const endPlace = endSettled.status === "fulfilled" ? endSettled.value : undefined;
-    const weather = weatherSettled.status === "fulfilled" ? weatherSettled.value : undefined;
+    // Failure texts are dropped, so neither the writer nor the page states them (#393).
+    const startPlace =
+      startSettled.status === "fulfilled" ? knownPlace(startSettled.value) : undefined;
+    const endPlace = endSettled.status === "fulfilled" ? knownPlace(endSettled.value) : undefined;
+    const weatherDetail = weatherSettled.status === "fulfilled" ? weatherSettled.value : undefined;
+    // A Stop delivered hours late reads the weather of now, not of the finish: neither
+    // the writer nor the page gets it.
+    const weather =
+      Date.now() - metrics.closedAt <= WEATHER_FRESH_MS
+        ? knownWeather(weatherDetail?.text)
+        : undefined;
+    const utcOffsetSeconds = weatherDetail?.civil?.utcOffsetSeconds;
+    const startCivil =
+      startWxSettled.status === "fulfilled" ? startWxSettled.value.civil : undefined;
 
     if (startSettled.status === "rejected") {
       log({
@@ -1177,6 +1207,15 @@ export async function handleStopTrack(
         error: String(weatherSettled.reason),
       });
     }
+    if (startWxSettled.status === "rejected") {
+      log({
+        event: "track_enrichment_failed",
+        level: "warn",
+        kind: "weather_start",
+        imei: event.imei,
+        error: String(startWxSettled.reason),
+      });
+    }
 
     // One guard for every stage from the narrative to the record store (#219):
     // any throw sends the device an error SMS, then rethrows so the outer
@@ -1201,11 +1240,15 @@ export async function handleStopTrack(
           sampling,
           startPlace: typeof startPlace === "string" ? startPlace : undefined,
           endPlace: typeof endPlace === "string" ? endPlace : undefined,
-          weatherSummary: typeof weather === "string" ? weather : undefined,
+          weatherSummary: weather,
+          start: localMoment(metrics.startedAt, startPing.lon, startCivil),
+          end: localMoment(metrics.closedAt, endPing.lon, weatherDetail?.civil),
+          wordsUtcOffsetSeconds:
+            startCivil?.utcOffsetSeconds === utcOffsetSeconds ? utcOffsetSeconds : undefined,
           env,
           watch,
           notes: outing.notes,
-          postTitles: outing.posts.map((p) => p.title),
+          posts: outing.posts,
         }),
       );
 

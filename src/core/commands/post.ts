@@ -100,8 +100,6 @@ export async function handlePost(cmd: PostCommand, ctx: HandlePostContext): Prom
       generateNarrative({
         watch: ctx.watch,
         note: cmd.note,
-        lat,
-        lon,
         placeName,
         weather,
         localTime: localTime?.text,
@@ -173,6 +171,7 @@ export async function handlePost(cmd: PostCommand, ctx: HandlePostContext): Prom
     sentAt: ctx.timeStamp ?? Date.now(),
     title: narrative.title,
     url: publishResult.url,
+    caption: cmd.note,
   });
 
   // Context append is best-effort: a failure here doesn't block the user

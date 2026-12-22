@@ -42,6 +42,7 @@ import {
   recordTrackInterval,
   recordTrackEvent,
 } from "./core/tracking.js";
+import { recordLowBattery } from "./core/low-battery.js";
 import { findUnknownFields } from "./core/unknown-fields.js";
 
 /**
@@ -513,6 +514,20 @@ async function handleEvent(
       } catch (err) {
         log({
           event: "track_event_record_failed",
+          level: "warn",
+          imei: event.imei,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+
+    // Best-effort, like the history above: only the track record uses it (#400).
+    if (TRACKING_MESSAGE_CODES.has(event.messageCode)) {
+      try {
+        await recordLowBattery(env, event);
+      } catch (err) {
+        log({
+          event: "low_battery_record_failed",
           level: "warn",
           imei: event.imei,
           error: err instanceof Error ? err.message : String(err),

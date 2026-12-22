@@ -110,6 +110,28 @@ describe("outingParts (#393)", () => {
     expect(kindsOf(stale)).toEqual(["on foot"]);
   });
 
+  test("sparse fixes on a real drive are never strays", () => {
+    const drive = track([
+      { min: 10, kmh: 6, reads: 5 },
+      { min: 10, kmh: 60, reads: 0 },
+      { min: 10, kmh: -60, reads: 5 },
+      { min: 10, kmh: 6, reads: 5 },
+    ]);
+    expect(dropStrays(drive)).toHaveLength(drive.length);
+  });
+
+  test("a slow ride after a hike is not added to the hike", () => {
+    const hike = go(60, 4, 6);
+    const ride = go(22, 14);
+    expect(kinds([...hike, parked(40), ...ride])).toEqual(["hike", "unknown"]);
+    expect(kinds([...ride, parked(40), ...hike])).toEqual(["unknown", "hike"]);
+  });
+
+  test("two quicker legs do not turn a queue into a run", () => {
+    const queue = [...go(3, 9), ...go(1, 18), ...go(12, 9), ...go(1, 18), ...go(3, 9)];
+    expect(kinds([...go(10, 80), ...queue, ...go(10, 80)])).not.toContain("run");
+  });
+
   test("a short drive to a stop and back is not a stray", () => {
     const there = track([
       parked(2),

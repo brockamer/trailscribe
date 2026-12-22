@@ -138,7 +138,8 @@ export function dropStrays(pings: KmlPing[]): KmlPing[] {
     const a = pings[i - 1];
     const b = pings[i + 1];
     const slow = (q: KmlPing) => q.velocityKmh > MOVING_KMH && q.velocityKmh <= FOOT_MAX_KMH;
-    if (!a || !b || !slow(a) || !slow(b) || p.velocityKmh > FOOT_MAX_KMH) return true;
+    if (!a || !b || p.t - a.t > DENSE_GAP_MS || b.t - p.t > DENSE_GAP_MS) return true;
+    if (!slow(a) || !slow(b) || p.velocityKmh > FOOT_MAX_KMH) return true;
     const strayed = groundKmh(a, p) > FAST_KMH && groundKmh(p, b) > FAST_KMH;
     return !(strayed && groundKmh(a, b) <= FOOT_MAX_KMH);
   });
@@ -245,18 +246,21 @@ function slowParts(
   const stopLast = (p: Piece) =>
     gap(p.to, end) >= STOP_MS || (p.to > p.from && gap(p.to - 1, p.to) >= STOP_MS);
 
+  // Pieces split by speed, not by a stop, may be one queue.
+  const stopAfter = (n: number) => !anyFast || gap(pieces[n].to, pieces[n + 1].from) >= STOP_MS;
+
   const parts: ActivityPart[] = [];
-  let loose: ActivityPart | undefined;
+  let loose: (ActivityPart & { pace: number }) | undefined;
   pieces.forEach((p, n) => {
     const apart =
-      (n > 0 || !before || hidesStop(before) || stopFirst(p)) &&
-      (n < pieces.length - 1 || !after || hidesStop(after) || stopLast(p));
+      (n > 0 ? stopAfter(n - 1) : !before || hidesStop(before) || stopFirst(p)) &&
+      (n < pieces.length - 1 ? stopAfter(n) : !after || hidesStop(after) || stopLast(p));
     const whole = pings.slice(p.lead, p.to + 1);
     const named = apart ? footPart(whole, p.from - p.lead, anyFast) : undefined;
     const last = parts[parts.length - 1];
     if (named) {
       // With nothing fast in the outing, a short piece belongs to the time on foot beside it.
-      if (loose && isShorter(loose, named)) {
+      if (loose && belongsTo(named, loose)) {
         parts.pop();
         add(named, loose);
       }
@@ -270,8 +274,13 @@ function slowParts(
       seconds: Math.round(gap(p.lead, p.to) / 1000),
       distanceKm: km,
       gainM: elevationProfile(whole).gainM,
+      pace: medianOf(
+        pings
+          .slice(p.from, p.to + 1)
+          .flatMap((q) => (q.velocityKmh > MOVING_KMH ? [q.velocityKmh] : [])),
+      ),
     };
-    if (!anyFast && last && last.kind !== "unknown" && isShorter(own, last)) {
+    if (!anyFast && last && last.kind !== "unknown" && belongsTo(last, own)) {
       add(last, own);
       return;
     }
@@ -283,7 +292,14 @@ function slowParts(
 
 type Figures = Pick<ActivityPart, "seconds" | "distanceKm" | "gainM">;
 
-const isShorter = (a: Figures, b: Figures) => (a.seconds ?? 0) < (b.seconds ?? 0);
+/** A shorter piece at the pace of the time on foot beside it. A faster one may be a ride. */
+const belongsTo = (foot: ActivityPart, piece: Figures & { pace: number }) =>
+  (piece.seconds ?? 0) < (foot.seconds ?? 0) &&
+  piece.pace <= (foot.kind === "run" ? RUN_MAX_KMH : RUN_MIN_KMH);
+
+function medianOf(values: number[]): number {
+  return [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+}
 
 function add(to: ActivityPart, more: Figures): void {
   to.seconds = (to.seconds ?? 0) + (more.seconds ?? 0);

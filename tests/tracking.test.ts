@@ -1951,6 +1951,13 @@ describe("handleStopTrack — where the weather and the clock come from (#393)",
     expect(prompt).toContain("Finished: 9:21 am");
   });
 
+  test("the writer is told what the track shows the outing was", async () => {
+    const running = Array.from({ length: 16 }, (_, i) => fix(i * 2, 34 + i * 0.00285, -118.1, 9.5));
+    expect((await run(running)).prompt).toContain("FACTS\nActivity: a run\n");
+    vi.mocked(chatCompletion).mockClear();
+    expect((await run(MOVING)).prompt).toContain("FACTS\nActivity: moving too fast to be on foot");
+  });
+
   test("failed lookups are left out of the page and the prompt", async () => {
     const { md, prompt } = await run(MOVING, { failLookups: true });
     for (const text of [md, prompt]) {

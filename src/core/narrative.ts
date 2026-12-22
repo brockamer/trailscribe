@@ -13,14 +13,12 @@ import {
   knownPlace,
 } from "./plain-words.js";
 import {
-  flewPartWay,
-  topKmh,
   outingSeconds,
-  type ActivityHint,
   type RouteShape,
   type SamplingAssessment,
   type TrackMetrics,
 } from "./track-metrics.js";
+import type { ActivityKind, ActivityPart } from "./activity.js";
 import type { TrackPromptNote, TrackPromptPost } from "./track-notes.js";
 import { kmToMi, mToFt } from "./units.js";
 
@@ -116,7 +114,7 @@ const JOURNAL_VOICE = [
   "",
   "TRUTH",
   "- Everything in FACTS and YOUR WORDS is true.",
-  "- You may say how those facts feel: that heat, cold or wind, the light or dark of that hour, legs after a real climb. No aches, stiffness or pain unless YOUR WORDS mention them.",
+  "- You may say how those facts feel: that heat, cold or wind, the light or dark of that hour, legs after a real climb on foot. No aches, stiffness or pain unless YOUR WORDS mention them.",
   "- Add nothing else. No people, animals, plants, landmarks, roads, views, sounds or smells. No clothes or gear. No stops, pauses, gestures or small actions, and no events, thoughts, reasons or destinations that are not below.",
   "- Retell YOUR WORDS, never quote them. Keep the meaning and the attitude, change the wording. Keep them small: add no detail around them, and where they are unclear, say less instead of guessing.",
   "- The weather is one reading at one moment. Do not stretch it over the whole day.",
@@ -145,6 +143,10 @@ const POST_NO_WORDS = [
 const OUTING = [
   "This entry covers the time from setting out to finishing, told in the order it happened.",
   "- Length follows the day. A drive, run or walk of an hour or less gets one paragraph of two to four sentences. So does a longer one with little to tell. A big day, or one with YOUR WORDS, gets up to three short paragraphs.",
+  "- Write it as the Activity in FACTS: a drive reads like a drive, a run like a run, a hike like a hike. Let the verbs, the pace and what the body is doing fit it, and add no events to it. Several parts: tell each as what it was, in that order, with its own figures only.",
+  "- YOUR WORDS decide the activity when they say what you were doing. If they name one that Activity does not, tell what you did in your words and leave the other unnamed; when the two cannot both be true, name neither.",
+  '- "on foot" may be called a walk, not a hike or a run. When the Activity is not known, say only that you were out. Do not name one, hint at one, or say that it is not known.',
+  "- Time out runs from start to finish, stops included. Never call it time spent driving, running or walking.",
   "- Work each of YOUR WORDS in where it belongs in the day. Do not list them.",
   "- If FACTS says the distance is not known, leave distance out and do not mention that it is missing. A stretch you know nothing about says nothing about what you did: say you stopped, rested or waited only when YOUR WORDS do.",
   "- If FACTS says you stayed in one place, write two or three sentences about the place, the weather and how long. That is the whole entry.",
@@ -330,6 +332,8 @@ export interface TrackNarrativeInput {
   metrics: TrackMetrics;
   /** When `undersampled`, the prompt carries no distance or climbing (#230, #393). */
   sampling?: SamplingAssessment;
+  /** What the outing was, in order, from `outingParts`; empty or absent when the track does not say. */
+  activity?: readonly ActivityPart[];
   startPlace?: string;
   endPlace?: string;
   /** One reading at the finish. */
@@ -395,32 +399,36 @@ export async function generateTrackNarrative(input: TrackNarrativeInput): Promis
   return { title: data.title, haiku: data.haiku, body: data.body, usage };
 }
 
-/**
- * What the speed-band guess may claim: the writer is told FACTS is true, so
- * each phrase says no more than the speeds show (#393).
- */
-const HOW_WORDS: Record<ActivityHint, string | undefined> = {
-  walk: "on foot",
-  hike: "on foot",
-  run: "at a running pace",
-  bike: "on wheels, not fast",
-  drive: "by vehicle, at least part of the way",
-  mixed: undefined,
-  stationary: undefined,
+const ACTIVITY_WORDS: Record<ActivityKind, string> = {
+  drive: "a drive",
+  flight: "a flight",
+  vehicle: "moving too fast to be on foot (car, bike or something else, not known which)",
+  run: "a run",
+  hike: "a hike",
+  "on foot": "on foot",
 };
 
-/** Anything faster than this (12 mph) was not all on foot. */
-const ON_FOOT_MAX_KMH = 20;
+const ON_FOOT: readonly ActivityKind[] = ["run", "hike", "on foot"];
 
 /**
- * How the outing moved, or undefined when the speeds do not say. A walking or
- * running band with faster stretches is a slow or mixed ride, not a run.
+ * The outing's parts in order. With more than one, each part on foot carries
+ * its own figures, because the outing's totals describe none of them.
  */
-function howWords(m: TrackMetrics): string | undefined {
-  if (flewPartWay(m)) return "partly by air";
-  const onFoot = m.activityHint === "walk" || m.activityHint === "hike" || m.activityHint === "run";
-  if (onFoot && topKmh(m) > ON_FOOT_MAX_KMH) return undefined;
-  return HOW_WORDS[m.activityHint];
+function activityWords(parts: readonly ActivityPart[], undersampled: boolean): string {
+  if (parts.length === 0) return "not known";
+  return parts
+    .map((p) => {
+      const name = ACTIVITY_WORDS[p.kind];
+      if (parts.length === 1 || p.seconds === undefined) return name;
+      const climb = p.gainM === undefined ? undefined : spokenFeet(mToFt(p.gainM));
+      const own = [
+        spokenDuration(p.seconds),
+        undersampled || p.distanceKm === undefined ? undefined : spokenMiles(kmToMi(p.distanceKm)),
+        undersampled || climb === undefined ? undefined : `${climb} of climbing`,
+      ].filter(Boolean);
+      return `${name} (${own.join(", ")})`;
+    })
+    .join(", then ");
 }
 
 /**
@@ -438,15 +446,15 @@ const SHAPE_WORDS: Record<RouteShape, string | undefined> = {
 function buildTrackPrompt(input: TrackNarrativeInput): string {
   const m = input.metrics;
   const stayed = m.routeShape === "stationary" || m.activityHint === "stationary";
+  const parts = input.activity ?? [];
   const lines: string[] = ["FACTS"];
 
   if (stayed) {
     lines.push("Stayed in one place.");
   } else {
-    const how = howWords(m);
+    lines.push(`Activity: ${activityWords(parts, input.sampling?.undersampled ?? false)}`);
     const shape = SHAPE_WORDS[m.routeShape];
-    if (how !== undefined) lines.push(`How: ${[how, shape].filter(Boolean).join(", ")}`);
-    else if (shape !== undefined) lines.push(`Route: ${shape}`);
+    if (shape !== undefined) lines.push(`Route: ${shape}`);
   }
 
   const startPlace = knownPlace(input.startPlace);
@@ -471,9 +479,11 @@ function buildTrackPrompt(input: TrackNarrativeInput): string {
     if (input.sampling?.undersampled) {
       lines.push("Distance: not known.");
     } else {
-      lines.push(`Distance: ${spokenMiles(kmToMi(m.distanceKm))}`);
-      // An aircraft's altitude is not climbing.
-      if (!flewPartWay(m)) {
+      const label = parts.length > 1 ? "Distance, all parts together" : "Distance";
+      lines.push(`${label}: ${spokenMiles(kmToMi(m.distanceKm))}`);
+      // Climbing is something you do on foot. A road's climb, or a total over
+      // several parts, would read as legwork.
+      if (parts.length === 1 && ON_FOOT.includes(parts[0].kind)) {
         const up = spokenFeet(mToFt(m.elevation.gainM));
         const down = spokenFeet(mToFt(m.elevation.lossM));
         if (up) lines.push(`Climbing: ${up}`);

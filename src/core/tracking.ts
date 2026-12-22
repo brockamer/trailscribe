@@ -10,6 +10,7 @@ import {
 import { getJSON, putJSON } from "../adapters/storage/kv.js";
 import type { GarminEvent, ProviderWatch } from "./types.js";
 import type { SamplingAssessment, TrackMetrics } from "./track-metrics.js";
+import { outingParts } from "./activity.js";
 import {
   withCheckpoint,
   isCheckpointDone,
@@ -1238,6 +1239,7 @@ export async function handleStopTrack(
         generateTrackNarrative({
           metrics,
           sampling,
+          activity: outingParts(pings),
           startPlace: typeof startPlace === "string" ? startPlace : undefined,
           endPlace: typeof endPlace === "string" ? endPlace : undefined,
           weatherSummary: weather,

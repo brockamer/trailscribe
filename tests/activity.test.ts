@@ -1,0 +1,88 @@
+import { describe, expect, test } from "vitest";
+import type { KmlPing } from "../src/adapters/location/mapshare.js";
+import { outingParts } from "../src/core/activity.js";
+
+/** One gap between fixes: minutes, speed over the ground, and the device's reading if it differs. */
+type Leg = { min: number; kmh: number; reads?: number; climb?: number };
+
+function track(legs: Leg[]): KmlPing[] {
+  let t = Date.parse("2026-10-11T16:00:00Z");
+  let lat = 40;
+  let alt = 100;
+  const pings = [{ t, lat, lon: -100, alt, velocityKmh: 0 }] as KmlPing[];
+  for (const l of legs) {
+    t += l.min * 60_000;
+    lat += (l.kmh * l.min) / 60 / 111.195;
+    alt += l.climb ?? 0;
+    pings.push({ t, lat, lon: -100, alt, velocityKmh: l.reads ?? l.kmh } as KmlPing);
+  }
+  return pings;
+}
+const go = (n: number, kmh: number, climb = 0, min = 2): Leg[] =>
+  Array.from({ length: n }, () => ({ min, kmh, climb }));
+const parked = (min: number): Leg => ({ min, kmh: 0 });
+const kinds = (legs: Leg[]) => outingParts(track(legs)).map((p) => p.kind);
+
+describe("outingParts (#393)", () => {
+  test.each<[string, Leg[], string[]]>([
+    ["a run", go(15, 9.5), ["run"]],
+    ["a run with walking breaks", [...go(9, 10), ...go(5, 5)], ["run"]],
+    ["a hike: slow, with real climbing", go(30, 5, 10), ["hike"]],
+    ["a walk or a flat hike", go(20, 5, 1), ["on foot"]],
+    [
+      "a drive with stops and slow traffic",
+      [...go(5, 90), ...go(4, 8), parked(25), ...go(5, 60)],
+      ["drive"],
+    ],
+    ["a steady 14 km/h: a slow ride or a fast run", go(20, 14), []],
+    ["a bike ride", go(20, 24), ["vehicle"]],
+    ["a bike ride with two fast descents", [...go(16, 22), ...go(2, 58)], ["vehicle"]],
+    ["faster than people drive", go(10, 200), ["vehicle"]],
+    ["too few fixes", go(3, 5), []],
+    ["one middling reading", [...go(2, 5), ...go(1, 28), parked(4)], []],
+  ])("%s", (_name, legs, expected) => {
+    expect(kinds(legs)).toEqual(expected);
+  });
+
+  test("mixed outings are split, not averaged", () => {
+    expect(kinds([...go(10, 80), parked(5), ...go(40, 5, 8), parked(5), ...go(10, 80)])).toEqual([
+      "drive",
+      "hike",
+      "drive",
+    ]);
+    // The flight itself has no fixes: 1,200 km in two hours.
+    expect(kinds([{ min: 120, kmh: 600, reads: 0 }, parked(20), ...go(10, 90)])).toEqual([
+      "flight",
+      "drive",
+    ]);
+  });
+
+  test("hours parked do not count as time on foot", () => {
+    const [run, drive] = outingParts(track([...go(13, 9), parked(240), ...go(10, 80)]));
+    expect(drive.kind).toBe("drive");
+    expect(run.kind).toBe("run");
+    expect(run.seconds! / 60).toBeLessThan(30);
+    expect(run.distanceKm!).toBeCloseTo(3.6, 1);
+  });
+
+  test("a long stop between two runs is left out of the time", () => {
+    const parts = outingParts(track([...go(10, 9), parked(240), ...go(10, 9)]));
+    expect(parts.map((p) => p.kind)).toEqual(["run"]);
+    expect(parts[0].seconds! / 60).toBeLessThan(45);
+  });
+
+  test("ten slow minutes beside a drive are traffic, not a walk", () => {
+    expect(kinds([...go(5, 80), ...go(6, 6), ...go(5, 80)])).toEqual(["drive"]);
+  });
+
+  test("one impossible reading inside a walk is ignored", () => {
+    const legs = go(20, 5);
+    legs[10] = { min: 2, kmh: 5, reads: 66 };
+    expect(kinds(legs)).toEqual(["on foot"]);
+  });
+
+  test("stayed put, or no fixes: nothing is named", () => {
+    expect(kinds([parked(60), parked(60)])).toEqual([]);
+    expect(outingParts([])).toEqual([]);
+  });
+});

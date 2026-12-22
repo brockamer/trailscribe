@@ -314,6 +314,7 @@ describe("generateTrackNarrative — imperial units in LLM input (#195)", () => 
         routeShape: "out-and-back",
         activityHint: "bike",
       },
+      activity: [{ kind: "run", seconds: 1980, distanceKm: 8.1, gainM: 100 }],
       startPlace: "Avalon, CA",
       endPlace: "Topanga, CA",
       env,
@@ -332,7 +333,7 @@ describe("generateTrackNarrative — imperial units in LLM input (#195)", () => 
     // Imperial and rounded: 10 km → 6.21 mi; 100 m → 328 ft; 80 m → 262 ft.
     expect(userMsg).toContain("Distance: about 5 miles");
     expect(userMsg).toContain("Climbing: about 330 feet\nDescent: about 260 feet");
-    expect(userMsg).toContain("How: on wheels, not fast, ending back at the start");
+    expect(userMsg).toContain("Activity: a run\nRoute: ending back at the start");
     expect(userMsg).toContain("Time out: about 35 minutes");
 
     expect(sysMsg).toContain("US units only: miles, feet, °F.");
@@ -384,7 +385,7 @@ describe("generateTrackNarrative — under-sampled tracks (#230)", () => {
   test("a well-sampled track states the rounded distance", async () => {
     const msg = await userPrompt({ undersampled: false });
     expect(msg).toContain("Distance: less than a quarter mile");
-    expect(msg).not.toContain("not known");
+    expect(msg).not.toContain("Distance: not known");
   });
 });
 
@@ -650,6 +651,7 @@ const outing = (extra: Partial<TrackNarrativeInput> = {}) =>
   sentPrompts(() =>
     generateTrackNarrative({
       metrics: OUTING_METRICS,
+      activity: [{ kind: "hike", seconds: 8100, distanceKm: 12, gainM: 378 }],
       startPlace: "Avalon, CA",
       endPlace: "Topanga, CA",
       weatherSummary: "73°F, 4mph, clear",
@@ -683,7 +685,7 @@ describe("generateTrackNarrative — facts and words (#393)", () => {
     expect(user).toBe(
       [
         "FACTS",
-        "How: on foot",
+        "Activity: a hike",
         "From: Avalon, CA",
         "To: Topanga, CA",
         "Set out: Sunday, October 11, 9:06 am (morning)",
@@ -731,25 +733,43 @@ describe("generateTrackNarrative — facts and words (#393)", () => {
     });
     expect(user).toContain("FACTS\nStayed in one place.\nPlace: Topanga, CA\nThere from: ");
     expect(user).toContain("\nThere until: ");
-    expect(user).not.toMatch(/How:|Route:|From:|To:|Set out|Finished|Distance|Climbing|Descent/);
+    expect(user).not.toMatch(
+      /Activity:|Route:|From:|To:|Set out|Finished|Distance|Climbing|Descent/,
+    );
     expect(sys).toContain("If FACTS says you stayed in one place");
   });
 
-  test("a guess says no more than the speeds show", async () => {
-    const pace = (p95Kmh: number) => ({ ...OUTING_METRICS.pace, p95Kmh });
-    const run = { ...OUTING_METRICS, activityHint: "run" as const };
-    expect((await outing({ metrics: { ...run, pace: pace(12) } })).user).toContain(
-      "How: at a running pace\n",
+  test("one part is named alone; climbing is given only for one part on foot", async () => {
+    for (const kind of ["drive", "flight", "vehicle"] as const) {
+      const { user } = await outing({ activity: [{ kind }] });
+      expect(user).toMatch(/\nActivity: (a drive|a flight|moving too fast to be on foot)/);
+      expect(user).toContain("\nDistance: about 7 and a half miles");
+      expect(user).not.toMatch(/Climbing|Descent/);
+    }
+  });
+
+  test("several parts carry their own figures, and the total is labelled as one", async () => {
+    const hike = { kind: "hike" as const, seconds: 5400, distanceKm: 6.5, gainM: 260 };
+    const mixed = await outing({ activity: [{ kind: "drive" }, hike] });
+    expect(mixed.user).toContain(
+      "Activity: a drive, then a hike (about 1 hour 30 minutes, about 4 miles, about 850 feet of climbing)\n",
     );
-    const vehicle = await outing({ metrics: { ...run, pace: pace(45) } });
-    expect(vehicle.user).toContain("FACTS\nFrom: Avalon, CA\n");
-    const drive = { ...OUTING_METRICS, activityHint: "drive" as const };
-    const flown = await outing({ metrics: { ...drive, pace: pace(880) } });
-    expect(flown.user).toContain("How: partly by air");
-    expect(flown.user).not.toMatch(/by vehicle|Climbing|Descent/);
-    // Fast ground covered between slow fixes counts too: 12 km in 6 minutes.
-    const hidden = await outing({ metrics: { ...run, pace: pace(5), durationSeconds: 360 } });
-    expect(hidden.user).not.toMatch(/How:|running|on foot/);
+    expect(mixed.user).toContain("\nDistance, all parts together: about 7 and a half miles");
+    expect(mixed.user).not.toMatch(/^(Climbing|Descent):/m);
+    const sparse = await outing({
+      activity: [{ kind: "drive" }, hike],
+      sampling: { undersampled: true, speedRatio: 9, estimatedDistanceKm: 90, maxGapSeconds: 900 },
+    });
+    expect(sparse.user).toContain("Activity: a drive, then a hike (about 1 hour 30 minutes)\n");
+    expect(sparse.user).not.toMatch(/miles|feet/);
+  });
+
+  test("the words sent decide the activity, and an unknown one is not guessed", async () => {
+    const { sys } = await outing();
+    expect(sys).toContain("YOUR WORDS decide the activity when they say what you were doing.");
+    expect(sys).toContain("When the Activity is not known, say only that you were out.");
+    expect(sys).toContain("Never call it time spent driving, running or walking.");
+    expect(sys).toContain("No aches, stiffness or pain unless YOUR WORDS mention them.");
   });
 
   test("a failed place lookup is left out, not stated as a place", async () => {
@@ -764,13 +784,15 @@ describe("generateTrackNarrative — facts and words (#393)", () => {
     expect(post.user).not.toContain("unknown location");
   });
 
-  test("mixed activity has no How line but keeps the shape; equal places give one line", async () => {
+  test("an unknown activity is said to be unknown and keeps the shape; equal places give one line", async () => {
     const { user } = await outing({
-      metrics: { ...OUTING_METRICS, activityHint: "mixed", routeShape: "loop" },
+      activity: [],
+      metrics: { ...OUTING_METRICS, routeShape: "loop" },
       endPlace: "Avalon, CA",
     });
-    expect(user).toContain("FACTS\nRoute: ending back at the start\nPlace: Avalon, CA\n");
-    expect(user).not.toContain("How:");
+    expect(user).toContain(
+      "FACTS\nActivity: not known\nRoute: ending back at the start\nPlace: Avalon, CA\n",
+    );
   });
 
   test("notes are retold, not listed, and asked length follows the day", async () => {

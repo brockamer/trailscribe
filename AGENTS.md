@@ -64,6 +64,7 @@ src/
     tracking.ts                 # Mode B tracking sessions: mc=12 Stop Track → KML pull → post (#168)
     track-notes.ts              # per-session !note text + post links for the Stop Track post (#300)
     track-start-record.ts       # track_start record helpers: legStarts, rebase against the last-stop tombstone (#350)
+    activity.ts                 # what the outing was (drive, run, hike, mixed), inferred from the track (#393)
     track-metrics.ts            # distance/duration/elevation rollups from MapShare KML points
     units.ts                    # imperial rendering helpers (#195)
     budget.ts                   # daily token budget gate

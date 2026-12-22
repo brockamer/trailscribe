@@ -49,12 +49,13 @@ const FOOT_MIN_MS = 8 * 60_000;
 const FOOT_MIN_MS_IN_MIXED = 20 * 60_000;
 const FOOT_MIN_KM = 0.4;
 const FOOT_MIN_MOVING_SHARE = 0.6;
+const GLITCH_SHARE = 0.05;
 /** Ground a piece must reach from its first fix; a parked device's jitter does not. */
 const FOOT_MIN_REACH_KM = 0.1;
 /** This long without moving ends a stretch on foot. */
 const REST_MS = 30 * 60_000;
-/** A gap this long between fixes can hide getting out of the car. */
-const HIDDEN_STOP_MS = 5 * 60_000;
+/** Getting out of a car takes this long; a red light or a queue rarely does. */
+const STOP_MS = 5 * 60_000;
 /** Slow moving this long inside a drive is more than a stop or a red light. */
 const SLOW_STRETCH_MS = 20 * 60_000;
 
@@ -68,12 +69,11 @@ interface Leg {
 
 /**
  * The parts of an outing in order. Empty when the device stayed put or the
- * track says nothing about any of it.
+ * track says nothing about any of it. Pass the fixes through
+ * {@link dropStrays} first.
  */
-export function outingParts(rawPings: KmlPing[]): ActivityPart[] {
-  if (rawPings.length < 2 || isAtRest(rawPings)) return [];
-  const pings = dropStrays(rawPings);
-  if (pings.length < 2) return [];
+export function outingParts(pings: KmlPing[]): ActivityPart[] {
+  if (pings.length < 2 || isAtRest(pings)) return [];
   const legs = measure(pings);
   const isFast = (i: number) => legs[i].speed > FAST_KMH;
   const anyFast = legs.some((_, i) => isFast(i));
@@ -105,11 +105,12 @@ export function outingParts(rawPings: KmlPing[]): ActivityPart[] {
 
 /**
  * Joins neighbours of one kind and drops names the rest of the outing
- * contradicts: next to something fast that is not clearly a car, a "run" is
- * more likely the slow half of a ride.
+ * contradicts: two "runs" with something fast between them that is not clearly
+ * a car are more likely the slow halves of a ride.
  */
 function settle(parts: ActivityPart[]): ActivityPart[] {
-  const riding = parts.some((p) => p.kind === "vehicle");
+  const riding =
+    parts.some((p) => p.kind === "vehicle") && parts.filter((p) => p.kind === "run").length > 1;
   const joined: ActivityPart[] = [];
   for (const p of parts) {
     const part: ActivityPart = riding && p.kind === "run" ? { kind: "unknown" } : { ...p };
@@ -117,9 +118,7 @@ function settle(parts: ActivityPart[]): ActivityPart[] {
     if (last?.kind !== part.kind) {
       joined.push(part);
     } else if (last.seconds !== undefined) {
-      last.seconds += part.seconds ?? 0;
-      last.distanceKm = (last.distanceKm ?? 0) + (part.distanceKm ?? 0);
-      last.gainM = (last.gainM ?? 0) + (part.gainM ?? 0);
+      add(last, part);
     }
   }
   if (joined.every((p) => p.kind === "unknown")) return [];
@@ -129,14 +128,17 @@ function settle(parts: ActivityPart[]): ActivityPart[] {
 }
 
 /**
- * Removes positions that cannot be right: a fix far off a slow path while the
- * device itself reads slow, and a stale first fix from somewhere else.
+ * Removes positions that cannot be right: a fix far off a path that is slow on
+ * both sides and by the device's own readings, and a stale first fix from
+ * somewhere else. The last fix always stays. A short drive to a stop and back
+ * is not a stray: its neighbours are parked, not moving slowly.
  */
-function dropStrays(pings: KmlPing[]): KmlPing[] {
+export function dropStrays(pings: KmlPing[]): KmlPing[] {
   const kept = pings.filter((p, i) => {
     const a = pings[i - 1];
     const b = pings[i + 1];
-    if (!a || !b || p.velocityKmh > FOOT_MAX_KMH) return true;
+    const slow = (q: KmlPing) => q.velocityKmh > MOVING_KMH && q.velocityKmh <= FOOT_MAX_KMH;
+    if (!a || !b || !slow(a) || !slow(b) || p.velocityKmh > FOOT_MAX_KMH) return true;
     const strayed = groundKmh(a, p) > FAST_KMH && groundKmh(p, b) > FAST_KMH;
     return !(strayed && groundKmh(a, b) <= FOOT_MAX_KMH);
   });
@@ -198,12 +200,20 @@ function fastParts(legs: Leg[]): ActivityPart[] {
   return parts;
 }
 
+/** A run of moving fixes; `lead` is the fix before it, where the movement began. */
+interface Piece {
+  from: number;
+  to: number;
+  lead: number;
+}
+
 /**
  * Names a stretch with no fast leg. Parked time does not count: the stretch is
- * split where nothing moved for {@link REST_MS}, and each piece must qualify by
- * itself. Beside a faster part a piece must also be set apart from it by a
- * stop, or it may be traffic or a rough road. A piece that moved but does not
- * qualify is "unknown"; a short one beside a faster part is left to that part.
+ * split where nothing moved for {@link REST_MS} or where the ground between two
+ * fixes went by faster than on foot, and each piece must qualify by itself.
+ * Beside a faster part a piece must also be set apart from it by a stop, or it
+ * may be traffic or a rough road. A piece that moved but does not qualify is
+ * "unknown"; a short one beside a faster part is left to that part.
  */
 function slowParts(
   pings: KmlPing[],
@@ -211,41 +221,81 @@ function slowParts(
   before: Leg | undefined,
   after: Leg | undefined,
 ): ActivityPart[] {
-  const isMoving = (p: KmlPing) => p.velocityKmh > MOVING_KMH;
-  const pieces: Array<{ from: number; to: number }> = [];
+  const end = pings.length - 1;
+  const gap = (a: number, b: number) => pings[b].t - pings[a].t;
+  const pieces: Piece[] = [];
   pings.forEach((p, i) => {
     // The first fix closes the faster leg before it.
-    if (!isMoving(p) || (i === 0 && before)) return;
+    if (p.velocityKmh <= MOVING_KMH || (i === 0 && before)) return;
     const last = pieces[pieces.length - 1];
-    if (last && p.t - pings[last.to].t < REST_MS) last.to = i;
-    else pieces.push({ from: i, to: i });
+    const tooFast = i > 0 && groundKmh(pings[i - 1], p) > FOOT_MAX_KMH;
+    if (last && gap(last.to, i) < REST_MS && !tooFast) last.to = i;
+    else
+      pieces.push({
+        from: i,
+        to: i,
+        lead: i > 0 && !tooFast && gap(i - 1, i) < REST_MS ? i - 1 : i,
+      });
   });
 
-  const stopBetween = (a: number, b: number) => {
-    for (let i = a; i <= b; i++) {
-      if (!isMoving(pings[i])) return true;
-      if (i > a && pings[i].t - pings[i - 1].t >= HIDDEN_STOP_MS) return true;
-    }
-    return false;
-  };
-  const hidesStop = (l: Leg) => l.ms >= HIDDEN_STOP_MS && l.ground < FAST_KMH;
+  const hidesStop = (l: Leg) => l.ms >= STOP_MS && l.ground < FAST_KMH;
+  // Between the faster leg and the first or last moving fix nothing moved, or
+  // the fixes are too far apart to show the stop.
+  const stopFirst = (p: Piece) => gap(0, p.from) >= STOP_MS;
+  const stopLast = (p: Piece) =>
+    gap(p.to, end) >= STOP_MS || (p.to > p.from && gap(p.to - 1, p.to) >= STOP_MS);
 
-  return pieces.flatMap(({ from, to }, n) => {
-    const piece = pings.slice(from, to + 1);
+  const parts: ActivityPart[] = [];
+  let loose: ActivityPart | undefined;
+  pieces.forEach((p, n) => {
     const apart =
-      (n > 0 || !before || hidesStop(before) || stopBetween(0, from)) &&
-      (n < pieces.length - 1 || !after || hidesStop(after) || stopBetween(to, pings.length - 1));
-    const named = apart ? footPart(piece, anyFast) : undefined;
-    if (named) return [named];
-    const ms = pings[to].t - pings[Math.max(0, from - 1)].t;
-    const told = pathKm(piece) >= FOOT_MIN_KM && (!anyFast || ms >= SLOW_STRETCH_MS);
-    return told ? [{ kind: "unknown" as const }] : [];
+      (n > 0 || !before || hidesStop(before) || stopFirst(p)) &&
+      (n < pieces.length - 1 || !after || hidesStop(after) || stopLast(p));
+    const whole = pings.slice(p.lead, p.to + 1);
+    const named = apart ? footPart(whole, p.from - p.lead, anyFast) : undefined;
+    const last = parts[parts.length - 1];
+    if (named) {
+      // With nothing fast in the outing, a short piece belongs to the time on foot beside it.
+      if (loose && isShorter(loose, named)) {
+        parts.pop();
+        add(named, loose);
+      }
+      loose = undefined;
+      parts.push(named);
+      return;
+    }
+    const km = pathKm(whole);
+    if (km < FOOT_MIN_KM || (anyFast && gap(p.lead, p.to) < SLOW_STRETCH_MS)) return;
+    const own = {
+      seconds: Math.round(gap(p.lead, p.to) / 1000),
+      distanceKm: km,
+      gainM: elevationProfile(whole).gainM,
+    };
+    if (!anyFast && last && last.kind !== "unknown" && isShorter(own, last)) {
+      add(last, own);
+      return;
+    }
+    loose = anyFast ? undefined : { kind: "unknown", ...own };
+    parts.push({ kind: "unknown" });
   });
+  return parts;
 }
 
-function footPart(pings: KmlPing[], besideFast: boolean): ActivityPart | undefined {
-  const moving = pings.map((p) => p.velocityKmh).filter((v) => v > MOVING_KMH);
-  // One reading above any pace on foot is a glitch. More are not.
+type Figures = Pick<ActivityPart, "seconds" | "distanceKm" | "gainM">;
+
+const isShorter = (a: Figures, b: Figures) => (a.seconds ?? 0) < (b.seconds ?? 0);
+
+function add(to: ActivityPart, more: Figures): void {
+  to.seconds = (to.seconds ?? 0) + (more.seconds ?? 0);
+  to.distanceKm = (to.distanceKm ?? 0) + (more.distanceKm ?? 0);
+  to.gainM = (to.gainM ?? 0) + (more.gainM ?? 0);
+}
+
+/** `skip` leading fixes give the way its start; their readings belong to what came before. */
+function footPart(pings: KmlPing[], skip: number, besideFast: boolean): ActivityPart | undefined {
+  const readings = pings.slice(skip).map((p) => p.velocityKmh);
+  const moving = readings.filter((v) => v > MOVING_KMH);
+  // A rare reading above any pace on foot is a glitch. More are not.
   const onFoot = moving.filter((v) => v <= FOOT_MAX_KMH).sort((a, b) => a - b);
   const km = pathKm(pings);
   const ms = pings[pings.length - 1].t - pings[0].t;
@@ -253,9 +303,9 @@ function footPart(pings: KmlPing[], besideFast: boolean): ActivityPart | undefin
     ...pings.map((p) => haversineKm(pings[0].lat, pings[0].lon, p.lat, p.lon)),
   );
   if (
-    moving.length - onFoot.length > 1 ||
+    moving.length - onFoot.length > Math.max(1, moving.length * GLITCH_SHARE) ||
     onFoot.length < FOOT_MIN_MOVING_FIXES ||
-    onFoot.length / pings.length < FOOT_MIN_MOVING_SHARE ||
+    onFoot.length / readings.length < FOOT_MIN_MOVING_SHARE ||
     ms < (besideFast ? FOOT_MIN_MS_IN_MIXED : FOOT_MIN_MS) ||
     km < FOOT_MIN_KM ||
     reach < FOOT_MIN_REACH_KM

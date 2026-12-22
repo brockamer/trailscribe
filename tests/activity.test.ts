@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { KmlPing } from "../src/adapters/location/mapshare.js";
-import { outingParts } from "../src/core/activity.js";
+import { dropStrays, outingParts } from "../src/core/activity.js";
 
 /** One gap between fixes: minutes, speed over the ground, and the device's reading if it differs. */
 type Leg = { min: number; kmh: number; reads?: number; climb?: number };
@@ -21,7 +21,8 @@ function track(legs: Leg[]): KmlPing[] {
 const go = (n: number, kmh: number, climb = 0, min = 2): Leg[] =>
   Array.from({ length: n }, () => ({ min, kmh, climb }));
 const parked = (min: number): Leg => ({ min, kmh: 0 });
-const kinds = (legs: Leg[]) => outingParts(track(legs)).map((p) => p.kind);
+const kindsOf = (pings: KmlPing[]) => outingParts(dropStrays(pings)).map((p) => p.kind);
+const kinds = (legs: Leg[]) => kindsOf(track(legs));
 
 describe("outingParts (#393)", () => {
   test.each<[string, Leg[], string[]]>([
@@ -62,7 +63,7 @@ describe("outingParts (#393)", () => {
     expect(drive.kind).toBe("drive");
     expect(run.kind).toBe("run");
     expect(run.seconds! / 60).toBeLessThan(30);
-    expect(run.distanceKm!).toBeCloseTo(3.6, 1);
+    expect(run.distanceKm!).toBeCloseTo(3.9, 1);
   });
 
   test("a long stop between two runs is left out of the time", () => {
@@ -91,7 +92,7 @@ describe("outingParts (#393)", () => {
     ],
     [
       "a walk with one fast leg",
-      [{ min: 26, kmh: 54 }, parked(2), ...go(30, 4.5)],
+      [{ min: 26, kmh: 54 }, parked(6), ...go(30, 4.5)],
       ["unknown", "on foot"],
     ],
   ])("%s beside something faster is not named", (_name, legs, expected) => {
@@ -102,11 +103,65 @@ describe("outingParts (#393)", () => {
     for (const km of [2, 9, 40]) {
       const pings = track(go(30, 5));
       pings[12] = { ...pings[12], lat: pings[12].lat + km / 111 };
-      expect(outingParts(pings).map((p) => p.kind)).toEqual(["on foot"]);
+      expect(kindsOf(pings)).toEqual(["on foot"]);
     }
     const stale = track(go(30, 5));
     stale[0] = { ...stale[0], lat: stale[0].lat - 1 };
-    expect(outingParts(stale).map((p) => p.kind)).toEqual(["on foot"]);
+    expect(kindsOf(stale)).toEqual(["on foot"]);
+  });
+
+  test("a short drive to a stop and back is not a stray", () => {
+    const there = track([
+      parked(2),
+      { min: 2, kmh: 40, reads: 0 },
+      { min: 2, kmh: -40, reads: 0 },
+      parked(2),
+    ]);
+    expect(dropStrays(there)).toHaveLength(there.length);
+  });
+
+  test.each<[string, Leg[], string[]]>([
+    [
+      "a queue that stops at both ends is not a run",
+      [...go(5, 90), parked(2), ...go(12, 9), parked(2), ...go(5, 60)],
+      ["drive", "unknown", "drive"],
+    ],
+    [
+      "ten-minute fixes hide the stops around a hike",
+      [...go(3, 75, 0, 10), ...go(30, 3.5, 20, 10), ...go(3, 75, 0, 10)],
+      ["drive", "hike", "drive"],
+    ],
+    [
+      "two odd readings do not unname a long hike",
+      [
+        ...go(70, 4.5, 6),
+        { min: 2, kmh: 4.5, reads: 18 },
+        ...go(5, 4.5, 6),
+        { min: 2, kmh: 4.5, reads: 18 },
+        ...go(70, 4.5, 6),
+      ],
+      ["hike"],
+    ],
+    [
+      "a lunch stop does not cut a hike short",
+      [...go(15, 3.5, 20, 10), parked(10), parked(10), parked(10), ...go(4, 3.5, 20, 10)],
+      ["hike"],
+    ],
+    [
+      "a run reached by a town drive",
+      [...go(8, 40), parked(6), ...go(15, 9.5), parked(6), ...go(8, 40)],
+      ["vehicle", "run", "vehicle"],
+    ],
+  ])("%s", (_name, legs, expected) => {
+    expect(kinds(legs)).toEqual(expected);
+  });
+
+  test("ground covered too fast for walking is not part of the hike", () => {
+    const parts = outingParts(
+      track([...go(20, 4.8, 9), { min: 28, kmh: 18, reads: 4 }, ...go(20, 4.8, 9)]),
+    );
+    expect(parts.map((p) => p.kind)).toEqual(["hike"]);
+    expect(parts[0].distanceKm!).toBeLessThan(7);
   });
 
   test("a parked device with a jittery reading is not on foot", () => {

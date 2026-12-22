@@ -1969,6 +1969,13 @@ describe("handleStopTrack — where the weather and the clock come from (#393)",
     expect(md).toMatch(/<small>[\d,.]+ mi · \d+ min<\/small>/);
   });
 
+  test("a stray position is left out of the figures", async () => {
+    const walk = Array.from({ length: 16 }, (_, i) => fix(i * 2, 34 + i * 0.0015, -118.1, 5));
+    const strayed = walk.map((p, i) => (i === 7 ? { ...p, lat: p.lat + 0.4 } : p));
+    const clean = (await run(walk)).md.match(/<small>.*<\/small>/)![0];
+    expect((await run(strayed)).md).toContain(clean);
+  });
+
   test("failed lookups are left out of the page and the prompt", async () => {
     const { md, prompt } = await run(MOVING, { failLookups: true });
     for (const text of [md, prompt]) {

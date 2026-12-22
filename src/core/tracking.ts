@@ -10,7 +10,7 @@ import {
 import { getJSON, putJSON } from "../adapters/storage/kv.js";
 import type { GarminEvent, ProviderWatch } from "./types.js";
 import type { SamplingAssessment, TrackMetrics } from "./track-metrics.js";
-import { outingParts } from "./activity.js";
+import { dropStrays, outingParts } from "./activity.js";
 import {
   withCheckpoint,
   isCheckpointDone,
@@ -1111,7 +1111,9 @@ export async function handleStopTrack(
     }
 
     // Metrics come from the kept fixes; the fix count shown is the real one (#361).
-    const metrics = { ...computeMetrics(pings), pingCount: seen };
+    // Strays are left out of every figure; places still come from the fixes as sent (#393).
+    const cleanPings = dropStrays(pings);
+    const metrics = { ...computeMetrics(cleanPings), pingCount: seen };
     // Tiny trip (#350): a Start and Stop under 2 minutes at one spot, such as a
     // car restart, is not an outing. Refused like the one-point case; the record
     // stays stamped so a second Stop can still use the notes (D15).
@@ -1130,7 +1132,7 @@ export async function handleStopTrack(
       });
       return { skipped: "too_brief" };
     }
-    const sampling = samplingAssessment(pings, metrics, seen > pings.length);
+    const sampling = samplingAssessment(cleanPings, metrics, seen > pings.length);
     if (sampling.undersampled) {
       log({
         event: "track_undersampled",
@@ -1235,7 +1237,7 @@ export async function handleStopTrack(
     const outing = await readOutingBestEffort(env, event.imei, startedAt, closedAt, idemKey);
     let journalUrl: string | null = null;
     try {
-      const activity = outingParts(pings);
+      const activity = outingParts(cleanPings);
       const narrative = await withCheckpoint(env, idemKey, "track_narrative", () =>
         generateTrackNarrative({
           metrics,

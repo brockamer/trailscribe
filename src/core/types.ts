@@ -38,7 +38,7 @@ export const AI_COMMANDS: ReadonlySet<ParsedCommand["type"]> = new Set([
  * Canonical Garmin IPC Outbound event (schema V2, plus the optional V3/V4
  * fields). The routing logic consumes only the V2 subset; the V3/V4 fields
  * feed diagnostics and the idempotency key.
- * See `materials/Garmin IPC Outbound.pdf` (v2.0.12) for the authoritative contract.
+ * See the Garmin IPC Outbound guide v2.0.12 (link in AGENTS.md) for the authoritative contract.
  */
 export interface GarminEvent {
   /**

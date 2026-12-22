@@ -1,5 +1,5 @@
 {
-  "$comment": "The last revision row of each Garmin IPC guide tracked in materials/. .github/workflows/garmin-spec-watch.yml opens an issue when a live guide has rows after `version`. Update this file in the same PR that replaces a PDF; scripts/garmin-spec-watch-test.sh checks that `sha256` matches the tracked PDF (#283).",
+  "$comment": "The last revision row of each Garmin IPC guide tracked in materials/. .github/workflows/garmin-spec-watch.yml opens an issue when a live guide has rows after `version`. Update this file in the same PR that replaces a PDF; scripts/garmin-spec-watch-test.sh checks that `sha256` matches the tracked PDF (#283). `repo_copy` is present when the PDF in materials/ is older than `version`; it names what that copy is (#392).",
   "documents": [
     {
       "name": "IPC Inbound",
@@ -17,7 +17,11 @@
       "date": "2026-12-02",
       "version": "2.0.12",
       "description": "Add v5 schema",
-      "sha256": "5138d684545f73f8b5d7217042041a6ab1affd05fa1c60030ff6df9adc18e7d5"
+      "sha256": "5138d684545f73f8b5d7217042041a6ab1affd05fa1c60030ff6df9adc18e7d5",
+      "repo_copy": {
+        "version": "2.0.10",
+        "sha256": "8ea20747fbb9348fc7252934b5fc7e2485f76a8aa6855e414fac2841593aa7ea"
+      }
     }
   ]
 }

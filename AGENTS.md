@@ -3,7 +3,7 @@
 Living context file for Claude Code. Keep concise; update as decisions are made.
 
 **Canonical PRD:** `docs/PRD.md` (source of truth for product scope, architecture, and phased plan — read it first).
-**Input materials:** `materials/` (PDFs + spec + deep research report + Garmin IPC docs). **Only the PDFs and `materials/garmin-spec-revisions.json` are tracked** — `.gitignore:25` ignores `materials/*.txt`, so the extracted text does not survive a fresh clone. Regenerate on demand with `pdftotext -layout "materials/<name>.pdf" out.txt` (a harmless `xref num ... not found` warning on stderr does not affect the output). The tracked PDFs are IPC Inbound 3.1.4 (2026-09-01, refreshed in #282) and IPC Outbound 2.0.12 (2026-12-02, refreshed in #392 from 2.0.10); the revision summaries are on those issues.
+**Input materials:** `materials/` (PDFs + spec + deep research report + Garmin IPC docs). **Only the PDFs and `materials/garmin-spec-revisions.json` are tracked** — `.gitignore:25` ignores `materials/*.txt`, so the extracted text does not survive a fresh clone. Regenerate on demand with `pdftotext -layout "materials/<name>.pdf" out.txt` (a harmless `xref num ... not found` warning on stderr does not affect the output). The tracked PDFs are IPC Inbound 3.1.4 (2026-09-01, refreshed in #282) and IPC Outbound 2.0.10 (2026-09-01). **The current Outbound guide is 2.0.12 (2026-12-02): https://developer.garmin.com/inReach/IPC_Outbound.pdf.** Its PDF is not in the repo, because `private-terms` stops any PR that adds a PDF; what changed is on #392, and `repo_copy` in the JSON names the older copy.
 **Spec watch (#283):** `.github/workflows/garmin-spec-watch.yml` downloads both live guides every Monday and opens an issue titled `Garmin IPC spec changed: <guide> <tracked> -> <new>` when a revision table has rows after the version in `materials/garmin-spec-revisions.json`. "After" means later in the table, not a later date: the dates are out of order. A failed download, or a table whose last row is not the title-page version, fails the run and opens nothing. When you replace a guide PDF, update that JSON (last row and sha256) in the same PR, then run `scripts/garmin-spec-watch-test.sh`; it checks the two agree and proves the parser on the 3.1.1 → 3.1.4 change (full clone, `jq`, `pdftotext`). GitHub disables a public repo's scheduled workflows after 60 days without activity, so after a dormancy re-enable the watch on the Actions tab.
 
 ## Commands
@@ -226,7 +226,7 @@ plans/                          # per-milestone sprint plans (none active; all a
 1. `docs/PRD.md` — canonical product/engineering spec (sign-off pending)
 2. `materials/TrailScribe_ Your AI Companion for Off-Grid Adventures.pptx.txt` — personas + product vision
 3. `materials/TrailScribe Deep Research Report.txt` — architecture rationale (Workers, phased KV→DO→D1)
-4. `materials/Garmin IPC Outbound.pdf` (v2.0.12) — Outbound webhook contract (auth, schema, retry)
+4. `materials/Garmin IPC Outbound.pdf` (v2.0.10; the live guide is 2.0.12) — Outbound webhook contract (auth, schema, retry)
 5. `materials/Garmin IPC Inbound.pdf` (v3.1.4) — Inbound API contract (X-API-Key, message limit, media, error codes)
 6. `src/core/grammar.ts` — command parser (note: `src/agent/` does not exist)
 7. `docs/field-commands.md` — command UX reference (operator-facing)

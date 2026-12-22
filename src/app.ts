@@ -199,7 +199,7 @@ export function makeApp() {
    *      safety system"). Position Reports (`messageCode === 0`) and other
    *      non-FT events are logged and dropped.
    *   5. Guard 2 — strip lat/lon when there's no GPS fix (Garmin fills zeros
-   *      per Outbound v2.0.10 §Event Schema V2).
+   *      per Outbound v2.0.12 §Event Schema V2).
    *   6. Parse → orchestrate → reply via IPC Inbound. Errors at any step are
    *      logged and the Worker still returns 200, avoiding Garmin's retry
    *      cascade for app-level failures.

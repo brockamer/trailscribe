@@ -801,6 +801,24 @@ export async function releaseStopTrackLease(env: Env, idemKey: string): Promise<
 }
 
 /**
+ * Runs a step the post can do without (#393). If it throws, the post goes out
+ * from `fallback`: the fixes as sent, or no activity named.
+ */
+function orFallback<T>(step: string, run: () => T, fallback: T): T {
+  try {
+    return run();
+  } catch (err) {
+    log({
+      event: "track_step_skipped",
+      level: "warn",
+      step,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return fallback;
+  }
+}
+
+/**
  * Stop Track (mc 12) entry point. Fetches the operator's MapShare KML for the
  * session window, derives metrics, generates an LLM narrative, commits a
  * journal post, persists a record, and replies to the device.
@@ -1112,7 +1130,7 @@ export async function handleStopTrack(
 
     // Metrics come from the kept fixes; the fix count shown is the real one (#361).
     // Strays are left out of every figure; places still come from the fixes as sent (#393).
-    const cleanPings = dropStrays(pings);
+    const cleanPings = orFallback("drop_strays", () => dropStrays(pings), pings);
     const metrics = { ...computeMetrics(cleanPings), pingCount: seen };
     // Tiny trip (#350): a Start and Stop under 2 minutes at one spot, such as a
     // car restart, is not an outing. Refused like the one-point case; the record
@@ -1237,7 +1255,7 @@ export async function handleStopTrack(
     const outing = await readOutingBestEffort(env, event.imei, startedAt, closedAt, idemKey);
     let journalUrl: string | null = null;
     try {
-      const activity = outingParts(cleanPings);
+      const activity = orFallback("outing_parts", () => outingParts(cleanPings), []);
       const narrative = await withCheckpoint(env, idemKey, "track_narrative", () =>
         generateTrackNarrative({
           metrics,

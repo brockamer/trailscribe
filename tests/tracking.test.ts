@@ -24,6 +24,7 @@ import { sendReply } from "../src/adapters/outbound/garmin-ipc-inbound.js";
 import { monthlyTotals } from "../src/core/ledger.js";
 import { streamPings, streamStub } from "./helpers/stream.js";
 import * as mapshareMod from "../src/adapters/location/mapshare.js";
+import * as activityMod from "../src/core/activity.js";
 import * as narrativeMod from "../src/core/narrative.js";
 import * as publishMod from "../src/adapters/publish/github-pages.js";
 import * as geocodeMod from "../src/adapters/location/geocode.js";
@@ -1974,6 +1975,29 @@ describe("handleStopTrack — where the weather and the clock come from (#393)",
     const strayed = walk.map((p, i) => (i === 7 ? { ...p, lat: p.lat + 0.4 } : p));
     const clean = (await run(walk)).md.match(/<small>.*<\/small>/)![0];
     expect((await run(strayed)).md).toContain(clean);
+  });
+
+  test.each([
+    ["dropStrays", "drop_strays", "Activity: a run"],
+    ["outingParts", "outing_parts", "Activity: not known"],
+  ] as const)("a throw in %s does not cost the post", async (fn, step, activity) => {
+    const running = Array.from({ length: 16 }, (_, i) => fix(i * 2, 34 + i * 0.00285, -118.1, 9.5));
+    const normal = await run(running);
+    vi.mocked(chatCompletion).mockClear();
+    vi.mocked(sendReply).mockClear();
+    const lines: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((line) => void lines.push(String(line)));
+    vi.spyOn(activityMod, fn).mockImplementation(() => {
+      throw new Error("made-up fault");
+    });
+
+    const { md, prompt } = await run(running);
+    expect(md.match(/<small>.*<\/small>/)![0]).toBe(normal.md.match(/<small>.*<\/small>/)![0]);
+    expect(prompt).toContain(activity);
+    expect(vi.mocked(sendReply).mock.calls.at(-1)![1][0]).toMatch(/^Track posted: /);
+    const skipped = lines.filter((l) => l.includes("track_step_skipped"));
+    expect(skipped).toHaveLength(1);
+    expect(JSON.parse(skipped[0])).toMatchObject({ level: "warn", step, error: "made-up fault" });
   });
 
   test("failed lookups are left out of the page and the prompt", async () => {

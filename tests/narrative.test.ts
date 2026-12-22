@@ -778,7 +778,9 @@ describe("generateTrackNarrative — facts and words (#393)", () => {
 
   test("the words sent decide the activity, and an unknown one is not guessed", async () => {
     const { sys } = await outing();
-    expect(sys).toContain("YOUR WORDS decide the activity when they say what you were doing, also where");
+    expect(sys).toContain(
+      "YOUR WORDS decide the activity when they say what you were doing, also where",
+    );
     expect(sys).toContain("say only that you were out or covered ground. Do not name one");
     expect(sys).toContain("Never call it time spent driving, running or walking.");
     expect(sys).toContain("No aches, stiffness or pain unless YOUR WORDS mention them.");

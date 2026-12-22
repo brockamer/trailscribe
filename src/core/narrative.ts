@@ -116,7 +116,7 @@ const JOURNAL_VOICE = [
   "",
   "TRUTH",
   "- Everything in FACTS and YOUR WORDS is true.",
-  "- You may say how those facts feel: that heat, cold or wind, the light or dark of that hour, legs after that much climbing, a back after that many hours of sitting.",
+  "- You may say how those facts feel: that heat, cold or wind, the light or dark of that hour, legs after a real climb. No aches, stiffness or pain unless YOUR WORDS mention them.",
   "- Add nothing else. No people, animals, plants, landmarks, roads, views, sounds or smells. No clothes or gear. No stops, pauses, gestures or small actions, and no events, thoughts, reasons or destinations that are not below.",
   "- Retell YOUR WORDS, never quote them. Keep the meaning and the attitude, change the wording. Keep them small: add no detail around them, and where they are unclear, say less instead of guessing.",
   "- The weather is one reading at one moment. Do not stretch it over the whole day.",

@@ -152,7 +152,7 @@ describe("track notes store (#300)", () => {
     expect(await readTrackNotes(env, IMEI)).toEqual({ notes: [], posts: [] });
   });
 
-  test("selectSessionEntries: bounds inclusive, outside excluded, sorted, minutes rounded", () => {
+  test("selectSessionEntries: bounds inclusive, outside excluded, sorted, send times kept", () => {
     const C = S + 60 * 60_000;
     const out = selectSessionEntries(
       {
@@ -172,12 +172,14 @@ describe("track notes store (#300)", () => {
       C,
     );
     expect(out.notes).toEqual([
-      { minutesIn: 0, text: "at start" },
-      { minutesIn: 1, text: "one" },
-      { minutesIn: 2, text: "two" },
-      { minutesIn: 60, text: "at close" },
+      { sentAt: S, text: "at start" },
+      { sentAt: S + 89_999, text: "one" },
+      { sentAt: S + 90_000, text: "two" },
+      { sentAt: C, text: "at close" },
     ]);
-    expect(out.posts).toEqual([{ title: "Sabrina Sunset", url: "https://x.test/a" }]);
+    expect(out.posts).toEqual([
+      { title: "Sabrina Sunset", url: "https://x.test/a", sentAt: S + 5 * 60_000 },
+    ]);
   });
 
   test("selectSessionEntries caps each list at 24", () => {
@@ -212,8 +214,8 @@ describe("track notes store (#300)", () => {
       ],
     } as unknown as Parameters<typeof selectSessionEntries>[0];
     const out = selectSessionEntries(bad, S, S + 3_600_000);
-    expect(out.notes).toEqual([{ minutesIn: 2, text: "ok" }]);
-    expect(out.posts).toEqual([{ title: "ok", url: "https://x.test/c" }]);
+    expect(out.notes).toEqual([{ sentAt: S + 120_000, text: "ok" }]);
+    expect(out.posts).toEqual([{ title: "ok", url: "https://x.test/c", sentAt: S + 60_000 }]);
   });
 
   test("selectSessionEntries skips null and non-object entries without throwing", () => {
@@ -222,7 +224,7 @@ describe("track notes store (#300)", () => {
       posts: [null, "x", { id: "p", sentAt: S + 60_000, title: "ok", url: "https://x.test/c" }],
     } as unknown as Parameters<typeof selectSessionEntries>[0];
     const out = selectSessionEntries(bad, S, S + 3_600_000);
-    expect(out.notes).toEqual([{ minutesIn: 1, text: "ok" }]);
+    expect(out.notes).toEqual([{ sentAt: S + 60_000, text: "ok" }]);
     expect(out.posts).toHaveLength(1);
   });
 
@@ -246,6 +248,26 @@ describe("track notes store (#300)", () => {
   ])("selectSessionEntries skips a post with url %s", (url) => {
     const rec = { notes: [], posts: [{ id: "p", sentAt: S + 60_000, title: "T", url }] };
     expect(selectSessionEntries(rec, S, S + 3_600_000).posts).toEqual([]);
+  });
+
+  test("appendTrackPost cleans a caption and drops a blank one (#393)", async () => {
+    const post = { sentAt: S + 1000, title: "T", url: "https://x.test/a" };
+    await appendTrackPost(env, IMEI, S, { ...post, id: "c1", caption: "  made-up\n gate " });
+    await appendTrackPost(env, IMEI, S, { ...post, id: "c2", caption: "   " });
+    const { posts } = await readTrackNotes(env, IMEI);
+    expect(posts[0].caption).toBe("made-up gate");
+    expect(posts[1]).not.toHaveProperty("caption");
+  });
+
+  test("selectSessionEntries keeps the post when its caption is unusable (#393)", () => {
+    const post = { sentAt: S + 1000, title: "T", url: "https://x.test/a" };
+    const rec = {
+      notes: [],
+      posts: [7, null, "", "  ", { a: 1 }].map((caption, i) => ({ ...post, id: `p${i}`, caption })),
+    } as unknown as Parameters<typeof selectSessionEntries>[0];
+    const out = selectSessionEntries(rec, S, S + 3_600_000);
+    expect(out.posts).toHaveLength(5);
+    for (const p of out.posts) expect(p).not.toHaveProperty("caption");
   });
 
   test("clearTrackNotes deletes the key", async () => {

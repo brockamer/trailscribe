@@ -312,7 +312,7 @@ describe("#300 !postimg records the post in the open track", () => {
       prediction: SUCCEEDED,
     });
     expect((await readTrackNotes(env, JOB.imei)).posts).toEqual([
-      { id: KEY, sentAt: T, title: "Sabrina Sunset", url: r.journalUrl },
+      { id: KEY, sentAt: T, title: "Sabrina Sunset", url: r.journalUrl, caption: "sunset" },
     ]);
   });
 
@@ -338,7 +338,7 @@ describe("#300 !postimg records the post in the open track", () => {
       prediction: { id: "pred-1", status: "failed", error: "x" },
     });
     expect((await readTrackNotes(env, JOB.imei)).posts).toEqual([
-      { id: KEY, sentAt: T, title: "Sabrina Sunset", url: r.journalUrl },
+      { id: KEY, sentAt: T, title: "Sabrina Sunset", url: r.journalUrl, caption: "sunset" },
     ]);
   });
 
@@ -352,7 +352,7 @@ describe("#300 !postimg records the post in the open track", () => {
       prediction: { id: "pred-1", status: "failed", error: "x" },
     });
     expect((await readTrackNotes(env, JOB.imei)).posts).toEqual([
-      { id: KEY, sentAt: T, title: "Sabrina Sunset", url: r.journalUrl },
+      { id: KEY, sentAt: T, title: "Sabrina Sunset", url: r.journalUrl, caption: "sunset" },
     ]);
   });
 

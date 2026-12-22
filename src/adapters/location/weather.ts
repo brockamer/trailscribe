@@ -4,7 +4,8 @@ import { log } from "../logging/worker-logs.js";
 
 const OPEN_METEO_BASE = "https://api.open-meteo.com/v1/forecast";
 const CACHE_TTL_SECONDS = 3600;
-const FALLBACK = "weather unavailable";
+/** What the weather lookup returns when it has no reading. */
+export const WEATHER_FALLBACK = "weather unavailable";
 
 interface OpenMeteoResponse {
   utc_offset_seconds?: number;
@@ -57,6 +58,11 @@ export interface WeatherDetail {
   civil?: CivilTimeInfo;
 }
 
+/** The ~1 km grid cell one cached reading covers. */
+export function weatherCell(lat: number, lon: number): string {
+  return `${lat.toFixed(2)}:${lon.toFixed(2)}`;
+}
+
 export async function currentWeatherDetail(
   lat: number,
   lon: number,
@@ -67,7 +73,7 @@ export async function currentWeatherDetail(
   // pre-#235 code reading a v2 entry would hand raw JSON straight to the
   // device as the weather string. Old code reads `wx:` and never sees these,
   // so a rollback misses cleanly and re-fetches.
-  const key = `wx:v2:${lat.toFixed(2)}:${lon.toFixed(2)}`;
+  const key = `wx:v2:${weatherCell(lat, lon)}`;
   const cached = await env.TS_CACHE.get(key);
   if (cached !== null) return parseCached(cached);
 
@@ -87,12 +93,12 @@ export async function currentWeatherDetail(
       reason: "network",
       error: e instanceof Error ? e.message : String(e),
     });
-    return { text: FALLBACK };
+    return { text: WEATHER_FALLBACK };
   }
 
   if (!res.ok) {
     log({ event: "weather_failed", level: "warn", reason: "http", status: res.status });
-    return { text: FALLBACK };
+    return { text: WEATHER_FALLBACK };
   }
 
   let data: OpenMeteoResponse;
@@ -100,13 +106,13 @@ export async function currentWeatherDetail(
     data = (await res.json()) as OpenMeteoResponse;
   } catch {
     log({ event: "weather_failed", level: "warn", reason: "bad_json" });
-    return { text: FALLBACK };
+    return { text: WEATHER_FALLBACK };
   }
 
   const formatted = formatWeather(data);
-  if (formatted === FALLBACK) {
+  if (formatted === WEATHER_FALLBACK) {
     log({ event: "weather_failed", level: "warn", reason: "missing_fields" });
-    return { text: FALLBACK };
+    return { text: WEATHER_FALLBACK };
   }
   const detail: WeatherDetail = { text: formatted, code: data.current?.weather_code };
   const civil = civilTime(data);
@@ -169,7 +175,7 @@ function hhmm(iso: string | undefined): string | undefined {
 function formatWeather(data: OpenMeteoResponse): string {
   const c = data.current;
   if (!c || c.temperature_2m === undefined || c.weather_code === undefined) {
-    return FALLBACK;
+    return WEATHER_FALLBACK;
   }
   const temp = `${Math.round(c.temperature_2m)}°F`;
   const wind = c.wind_speed_10m !== undefined ? `${Math.round(c.wind_speed_10m)}mph` : "";

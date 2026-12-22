@@ -233,6 +233,30 @@ export interface TrackMetrics {
   activityHint: ActivityHint;
 }
 
+/** Faster than any road or rail vehicle this device rides in, in km/h (155 mph). */
+export const AIRBORNE_KMH = 250;
+
+/** True when the speeds show that part of the outing was flown (#393). */
+export function flewPartWay(m: SpeedFacts): boolean {
+  return topKmh(m) > AIRBORNE_KMH;
+}
+
+type SpeedFacts = Pick<TrackMetrics, "pace" | "distanceKm" | "durationSeconds">;
+
+/**
+ * The fastest the outing is known to have gone: the 95th-percentile fix speed,
+ * or distance over time when that is higher because the fast part has no fixes.
+ */
+export function topKmh(m: SpeedFacts): number {
+  const overall = m.durationSeconds > 0 ? (m.distanceKm * 3600) / m.durationSeconds : 0;
+  return Math.max(m.pace.p95Kmh, overall);
+}
+
+/** The outing's seconds as the narrative and the published figures line state them (#393). */
+export function outingSeconds(m: Pick<TrackMetrics, "durationSeconds">): number {
+  return m.durationSeconds;
+}
+
 /** Aggregate every metric the narrative pipeline needs into one record. */
 export function computeMetrics(pings: KmlPing[]): TrackMetrics {
   if (pings.length === 0) {

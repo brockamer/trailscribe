@@ -23,6 +23,9 @@ describe("homeHint (#404)", () => {
     "We're staying up the hill.",
     "A cul de sac, then the trail.",
     "Past my flat.",
+    "Coffee on the patio.",
+    "Boots off in my own room.",
+    "In by the backdoor.",
     "Left home before dawn.",
     "Back home by noon.",
     "Heading homeward now.",
@@ -71,6 +74,8 @@ describe("withoutDoors (#404)", () => {
     ["Out the door just after nine.", "Out just after nine."],
     ["Out the front door before dawn.", "Out before dawn."],
     ["Fog. Out the door by six.", "Fog. Out by six."],
+    ["Out the door a little after 9 in fog.", "Out a little after 9 in fog."],
+    ["Out the door late in the morning.", "Out late in the morning."],
     ["I was out the door at 6:10.", "I was out at 6:10."],
     ["out the door\ncold air", "out\ncold air"],
     ["Half an hour door to door.", "Half an hour start to finish."],
@@ -89,6 +94,11 @@ describe("withoutDoors (#404)", () => {
     "Shut out the door behind me.",
     "Out the door-way.",
     "Out the door by the garden.",
+    "Out the door just as the family woke.",
+    "Out the door shortly after the baby woke.",
+    "Out the door just after the kids left for school.",
+    "Out the door at 14 Elm Street.",
+    "Out the door soon.",
     "From my door to door of the cafe.",
     "Went door to door.",
     "Shut the door behind me.",
@@ -98,13 +108,18 @@ describe("withoutDoors (#404)", () => {
 });
 
 describe("withoutPlaces (#404)", () => {
-  test("a place named after a door is not a hint, in any case", () => {
-    const text = withoutPlaces("Clear over door county.", ["Door County, Wisconsin"]);
+  test("a place named after a door is not a hint", () => {
+    const text = withoutPlaces("Clear over Door County.", ["Door County, Wisconsin"]);
     expect(homeHint(text)).toBeUndefined();
   });
 
   test("the hint beside the name is still found", () => {
     expect(homeHint(withoutPlaces("Door County, then home.", ["Door County"]))).toBe("home");
+  });
+
+  test("the same words in lower case, or inside others, are still found", () => {
+    expect(homeHint(withoutPlaces("Round our new home.", ["New Home, Texas"]))).toBe("home");
+    expect(withoutPlaces("Two New Homes.", ["New Home"])).toBe("Two New Homes.");
   });
 
   test("a one-word name is not removed", () => {

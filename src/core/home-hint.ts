@@ -7,7 +7,7 @@ const HOME_HINT = new RegExp(
     // The building and what is around it.
     String.raw`\b(?:home(?! stretch\b)|homes|homeward|homebound|hometown|house|houses|farmhouse|townhouse|bungalow|apartment|condo|cottage|residence|dwelling)\b`,
     String.raw`\b(?:back)?door(?:s|step|steps|way|ways|mat|bell)?\b`,
-    String.raw`\b(?:driveway|porch|stoop|garage|carport|mailbox|letterbox|backyard|yard|patio|balcony|household|housemates?|cul[- ]de[- ]sac)\b`,
+    String.raw`\b(?:driveway|porch|stoop|garage|carport|mailbox|letterbox|backyard|yard|patios?|balcon(?:y|ies)|household|housemates?|cul[- ]de[- ]sac)\b`,
     String.raw`\b(?:front|back|garden) (?:gate|step|steps|path|garden|lawn|walk|window)\b`,
     // Belonging.
     String.raw`\b(?:my|our|own) (?:(?:own|front|back|little|quiet) )?(?:place|street|road|lane|block|building|corner|gate|bed|bedroom|bathroom|room|couch|sofa|kitchen|roof|garden|lawn|land|property|town|flat|cabin|village|city|part of town|side of town|hill|neck of the woods)\b`,
@@ -48,35 +48,42 @@ export function withoutPlaces(text: string, places: readonly (string | undefined
     for (const name of [place, place?.split(",")[0]]) {
       const plain = name?.trim() ?? "";
       if (!plain.includes(" ")) continue;
+      if (!out.includes(plain)) continue;
       const literal = plain.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      out = out.replace(new RegExp(String.raw`\b${literal}\b`, "g"), " ");
+      out = out.replace(
+        new RegExp(String.raw`(?<![\p{L}\p{N}_])${literal}(?![\p{L}\p{N}_])`, "gu"),
+        " ",
+      );
     }
   }
   return out;
 }
 
-/** A clock time or a time of day. A number that starts an address is not one. */
-const TIME = String.raw`(?:\d{1,2}(?::\d\d)?(?![\d:])(?! (?!(?:am|pm|and|on|in|with|under|for|into)\b)\w)|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|half past|quarter|first light|light|dawn|sunrise|sunup|noon|midnight)\b)`;
+const HOUR = "(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)";
+/** A clock time or a time of day. */
+const TIME =
+  String.raw`(?:\d{1,2}(?::\d\d)?(?: ?[ap]m)?|${HOUR}(?:[ -](?:fifteen|thirty|forty-five))?` +
+  String.raw`|half past ${HOUR}|quarter (?:to|past) ${HOUR}` +
+  String.raw`|first light|light|dawn|sunrise|sunup|noon|midnight)`;
+const PART_OF_DAY = String.raw`in the (?:morning|afternoon|evening)`;
 
+/**
+ * The phrase, with an optional time, must be the whole sentence or line. Any
+ * other word in it can be the rest of the hint: "My wife was out the door by
+ * six", "at 14B Elm Street", "at six while the kids slept".
+ */
 const OUT_THE_DOOR = new RegExp(
-  String.raw`(^|[.!?,;:]\s+|\n|\b(?:was|were|went|got|headed) )(out) the (?:front )?door` +
-    String.raw`(?= (?:(?:just|a little|a bit|shortly|soon) )?(?:at|by|around|before|after|past) ${TIME}` +
-    String.raw`| (?:early|late) in the (?:morning|afternoon|evening|day)\b|[.!?]|\s*\n|\s*$)`,
+  String.raw`((?:^|[.!?]\s+|\n)(?:(?:I|we) (?:was|were|went|got|headed) )?)(out) the (?:front )?door` +
+    String.raw`(?=(?: (?:(?:just|a little|a bit|shortly|soon) )?(?:at|by|around|before|after|past) ${TIME}(?: ${PART_OF_DAY})?` +
+    String.raw`| (?:early|late) ${PART_OF_DAY})?(?:[.!?](?:\s|$)|\s*\n|\s*$))`,
   "gi",
 );
 
 /**
- * Rewords the two door phrases the writer keeps using against its instructions
+ * Rewords "out the door", which the writer keeps using against its instructions
  * (#404), so that a plain run does not lose its map location to `homeHint`.
- * Only where the sentence still reads and says no more about the place: "out
- * the door" opening a clause, before a time or the end; "door to door" after a
- * time or distance. Any other wording stays, and `homeHint` finds it.
+ * Any other door wording stays, "door to door" too, and `homeHint` finds it.
  */
 export function withoutDoors(text: string): string {
-  return text
-    .replace(OUT_THE_DOOR, "$1$2")
-    .replace(
-      /\b((?:minutes?|hours?|miles?),? )door[ -]to[ -]door\b(?! (?:to|of)\b)/gi,
-      "$1start to finish",
-    );
+  return text.replace(OUT_THE_DOOR, "$1$2");
 }

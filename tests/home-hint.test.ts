@@ -24,6 +24,7 @@ describe("homeHint (#404)", () => {
     "A cul de sac, then the trail.",
     "Past my flat.",
     "Coffee on the patio.",
+    "Two balconies, both in shade.",
     "Boots off in my own room.",
     "In by the backdoor.",
     "Left home before dawn.",
@@ -74,11 +75,14 @@ describe("withoutDoors (#404)", () => {
     ["Out the door just after nine.", "Out just after nine."],
     ["Out the front door before dawn.", "Out before dawn."],
     ["Fog. Out the door by six.", "Fog. Out by six."],
-    ["Out the door a little after 9 in fog.", "Out a little after 9 in fog."],
+    ["Out the door a little after 9.", "Out a little after 9."],
+    ["We got out the door by six.", "We got out by six."],
+    ["Out the door past eight-thirty.", "Out past eight-thirty."],
+    ["Out the door by 6:10 am.", "Out by 6:10 am."],
+    ["Out the door at six in the morning.", "Out at six in the morning."],
     ["Out the door late in the morning.", "Out late in the morning."],
     ["I was out the door at 6:10.", "I was out at 6:10."],
     ["out the door\ncold air", "out\ncold air"],
-    ["Half an hour door to door.", "Half an hour start to finish."],
     ["Set out at nine.", "Set out at nine."],
   ])("%j becomes %j", (before, after) => {
     expect(withoutDoors(before)).toBe(after);
@@ -98,6 +102,27 @@ describe("withoutDoors (#404)", () => {
     "Out the door shortly after the baby woke.",
     "Out the door just after the kids left for school.",
     "Out the door at 14 Elm Street.",
+    "Out the door at 14B Elm Street.",
+    "My wife was out the door by six.",
+    "The kids went out the door at eight.",
+    "While the kids slept, out the door at six.",
+    "14 Elm Street: out the door at six.",
+    "The family woke; out the door at six.",
+    "Half an hour door to door.",
+    "Forty minutes door to door with the kids asleep.",
+    "Out the door at 14, Elm Street.",
+    "Out the door at 14 on Elm Street.",
+    "Out the door at one Elm Street.",
+    "Out the door at Twelve Oaks.",
+    "Out the door past 5th Avenue.",
+    "Out the door past 6.5 miles.",
+    "Out the door after one last hug from the kids.",
+    "Out the door before one of the kids woke.",
+    "Out the door after Dawn left for school.",
+    "Out the door at six while the kids slept.",
+    "Out the door at 6 with the family asleep.",
+    "Out the door before dawn, kids asleep.",
+    "Out the door early in the morning with the kids asleep.",
     "Out the door soon.",
     "From my door to door of the cafe.",
     "Went door to door.",
@@ -117,6 +142,13 @@ describe("withoutPlaces (#404)", () => {
     expect(homeHint(withoutPlaces("Door County, then home.", ["Door County"]))).toBe("home");
   });
 
+  test.each(["Café House", "École House", "House Café", "Red House (North)"])(
+    "a name with an accent or a bracket at its edge is removed: %s",
+    (name) => {
+      expect(homeHint(withoutPlaces(`Clear at ${name}, cold.`, [name]))).toBeUndefined();
+    },
+  );
+
   test("the same words in lower case, or inside others, are still found", () => {
     expect(homeHint(withoutPlaces("Round our new home.", ["New Home, Texas"]))).toBe("home");
     expect(withoutPlaces("Two New Homes.", ["New Home"])).toBe("Two New Homes.");
@@ -124,6 +156,7 @@ describe("withoutPlaces (#404)", () => {
 
   test("a one-word name is not removed", () => {
     expect(homeHint(withoutPlaces("Left home.", ["Home, Kansas"]))).toBe("home");
+    expect(homeHint(withoutPlaces("Home by noon.", ["Home, Kansas"]))).toBe("home");
   });
 });
 

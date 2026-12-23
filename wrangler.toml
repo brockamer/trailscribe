@@ -78,6 +78,10 @@ binding = "TS_TRACKS"
 id = "c19e26e15cef4f78941e8be96c3ce59c"
 preview_id = "1360f18e57d541cca9d5ad3628486024"
 
+# !postimg device image (PRD §8 D17, #337)
+[images]
+binding = "IMAGES"
+
 # Required Wrangler Secrets (run `wrangler secret put <NAME>` per env):
 #   GARMIN_INBOUND_TOKEN          — static bearer for Garmin IPC Outbound webhook
 #   GARMIN_IPC_INBOUND_API_KEY    — X-API-Key for POST /api/Messaging/Message
@@ -179,6 +183,10 @@ id = "bc1d8155c3f8414d95a94b664c4b892a"
 binding = "TS_TRACKS"
 id = "3adba6aecadc4a999cfcc2477c03b64a"
 
+# !postimg device image (PRD §8 D17, #337)
+[env.staging.images]
+binding = "IMAGES"
+
 # -----------------------------------------------------------------------------
 # Production environment (auto-deployed by .github/workflows/deploy-cloudflare.yml
 # on push to main; see P0-16).
@@ -255,6 +263,10 @@ id = "5733216e963345178a070755ca908473"
 [[env.production.kv_namespaces]]
 binding = "TS_TRACKS"
 id = "4b81a282e191454ca01dc7406bfd4f78"
+
+# !postimg device image (PRD §8 D17, #337)
+[env.production.images]
+binding = "IMAGES"
 
 # Capability URLs must not be stored in automatic Worker/DO invocation logs
 # (#340, switch-on step 5). Overrides the inherited top-level block, so it

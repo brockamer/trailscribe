@@ -5,7 +5,7 @@ import { isTerminalStatus, type ReplicatePrediction } from "./adapters/ai/replic
 import { deleteJob, finishInProgress, markFinishStarted, readJob, type Job } from "./core/jobs.js";
 import { markFailed, readRecord } from "./core/idempotency.js";
 import { deliverCommandResult } from "./core/delivery.js";
-import { finishPostImg } from "./core/commands/postimg.js";
+import { finishPostImg, sendPostImgMedia } from "./core/commands/postimg.js";
 import { log } from "./adapters/logging/worker-logs.js";
 
 /** Real callbacks are a few KB (prompt, logs, metrics, output URL). */
@@ -101,8 +101,10 @@ export async function handleReplicateCallback(
 }
 
 /**
- * Finish, reply, and leave the job deleted and the record terminal. The job
- * delete always runs; the `failed` mark is best-effort, so a KV outage cannot
+ * Finish, reply, and leave the job deleted and the record terminal. Order:
+ * finish and text reply, job delete, `postimg_finish_ms`, then (only if the
+ * text reply was sent and there is an image) the device image step (#337).
+ * The job delete always runs; the `failed` mark is best-effort, so a KV outage cannot
  * reject the `waitUntil` promise.
  */
 async function runFinish(
@@ -112,9 +114,11 @@ async function runFinish(
   prediction: ReplicatePrediction,
 ): Promise<void> {
   const started = Date.now();
+  let result: Awaited<ReturnType<typeof finishPostImg>> | undefined;
+  let sent = false;
   try {
-    const result = await finishPostImg({ env, idemKey: key, job, prediction });
-    const sent = await deliverCommandResult(env, key, job.imei, result);
+    result = await finishPostImg({ env, idemKey: key, job, prediction });
+    sent = await deliverCommandResult(env, key, job.imei, result);
     if (!sent) await markFailed(env, key, "reply: IPC Inbound send failed");
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -128,6 +132,16 @@ async function runFinish(
       key,
       imei: job.imei,
       ms: Date.now() - started,
+    });
+  }
+  // Last, so a cut-off waitUntil cannot hide `postimg_finish_ms` (#337).
+  if (sent && result?.deviceImage) {
+    await sendPostImgMedia({
+      env,
+      idemKey: key,
+      imei: job.imei,
+      title: job.narrative.title,
+      source: result.deviceImage.bytes,
     });
   }
 }

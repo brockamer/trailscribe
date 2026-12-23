@@ -100,7 +100,7 @@ control Replicate's retries (see "Async completion" below).
 | `src/core/units.ts`                           | Metric → imperial display helpers (#195)                                                                |
 | `src/replicate-callback.ts`                   | `POST /replicate/callback`: verify signature, match job, finish `!postimg` in `waitUntil` (#268)        |
 | `src/adapters/outbound/garmin-ipc-inbound.ts` | `sendReply()` — `POST /api/Messaging/Message`                                                           |
-| `src/adapters/outbound/deliver.ts`            | `deliver()` — text pages go to `sendReply()`; the media branch waits for #285                           |
+| `src/adapters/outbound/deliver.ts`            | `deliver()` — text pages go to `sendReply()`; media goes to `sendMedia()` (#337)                        |
 | `src/adapters/ai/openrouter.ts`               | `chatCompletion()` — OpenRouter chat API; real `usage`; one retry on `content_filter` (#270)            |
 | `src/adapters/ai/replicate.ts`                | `createPrediction()` (with completion webhook) and `fetchOutput()` — Replicate predictions API          |
 | `src/adapters/ai/replicate-webhook.ts`        | `verifyReplicateWebhook()` — Standard-Webhooks signature check; signing secret cached in `TS_CACHE`     |
@@ -177,6 +177,7 @@ the one SMS. Decision: [`PRD.md`](PRD.md) §8 D12. Design, limits and risks:
 4. Write `finishStartedAt` into the job record (best-effort), answer 200, and run the finish inside `ctx.waitUntil`.
 5. `finishPostImg`: on `succeeded`, download the image, record the image ledger (checkpoint `ledger_image`), commit post and image together (checkpoint `publish`) and append the context. On any other terminal status, or a failed download, commit text-only (checkpoint `publish`). A publish failure marks the record `failed` and produces the `Error:` reply, which step 6 still sends.
 6. `deliverCommandResult` builds the reply and sends it under the `reply` checkpoint, then marks the record `completed` once the send succeeded (the `Error:` reply included); a failed send marks it `failed`. The job record is deleted on every path. The finish logs `postimg_finish_ms`.
+7. Device image (#337, PRD §8 D17): only if the text reply was sent and the post has an image. This runs after step 6, the job delete and `postimg_finish_ms`. `sendPostImgMedia` claims `media_claim:<key>` in `TS_IDEMPOTENCY` (48 h), converts the image to AVIF (1080×1080 max, quality 75, retry at 50) with the `IMAGES` binding, and sends it once with `POST /api/Messaging/Media`, the post title as caption. It never throws. It logs `postimg_media_sent`, `postimg_media_failed` (`stage`) or `postimg_media_skipped`.
 
 **Callback answers** (evaluated in order; a 503 makes Replicate retry for about a minute, a 200 stops it):
 

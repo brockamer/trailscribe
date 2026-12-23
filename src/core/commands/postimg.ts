@@ -41,6 +41,9 @@ import { withCheckpoint, markFailed } from "../idempotency.js";
 import { BUDGET_REJECTION_MESSAGE, ESTIMATED_POST_TOKENS, checkBudget } from "../budget.js";
 import { writeJob, type PostImgJob } from "../jobs.js";
 import { log } from "../../adapters/logging/worker-logs.js";
+import { toDeviceAvif } from "../../adapters/images/device-avif.js";
+import { deliver } from "../../adapters/outbound/deliver.js";
+import { IpcMediaError } from "../../adapters/outbound/garmin-ipc-media.js";
 
 type PostImgCommand = Extract<ParsedCommand, { type: "postimg" }>;
 
@@ -215,7 +218,7 @@ export async function finishPostImg(args: {
   idemKey: string;
   job: PostImgJob;
   prediction: Pick<ReplicatePrediction, "id" | "status" | "output" | "error">;
-}): Promise<CommandResult> {
+}): Promise<PostImgFinish> {
   const { env, idemKey, job, prediction } = args;
   const sentAt = job.sentAt ?? job.createdAt;
 
@@ -297,7 +300,111 @@ export async function finishPostImg(args: {
     ...(published.homeHint ? { homeHint: true } : {}),
   });
   await appendPostImgContext(env, idemKey, job);
-  return { body: `Posted: ${job.narrative.title}`, journalUrl: published.url };
+  return {
+    body: `Posted: ${job.narrative.title}`,
+    journalUrl: published.url,
+    deviceImage: { bytes: paid.bytes, mimeType: paid.mimeType },
+  };
+}
+
+/** Result of `finishPostImg`: the reply plus, on the published-with-image path, the source image (#337). */
+export interface PostImgFinish extends CommandResult {
+  deviceImage?: { bytes: ArrayBuffer; mimeType: string };
+}
+
+/** Claim record lifetime: 48 h, past any Replicate or Garmin retry window. */
+const MEDIA_CLAIM_TTL_S = 172_800;
+
+/**
+ * Send the `!postimg` image to the device as AVIF after the text reply
+ * (PRD §8 D17, #337). Never throws. Claims `media_claim:<idemKey>` before
+ * the transform, so a re-delivered callback never sends twice; a failure
+ * after the claim loses the image rather than risk a duplicate. A failure
+ * logs one `postimg_media_failed` line (never the bytes). Accepted race: KV
+ * has no compare-and-set, so two runs that both read no claim could both
+ * send; the finish lease and the completed record make that very unlikely,
+ * and the cost is one duplicate image.
+ */
+export async function sendPostImgMedia(args: {
+  env: Env;
+  idemKey: string;
+  imei: string;
+  title: string;
+  source: ArrayBuffer;
+}): Promise<void> {
+  const { env, idemKey: key, imei, title, source } = args;
+  const fail = (stage: string, extra: Record<string, unknown> = {}) =>
+    log({ event: "postimg_media_failed", level: "warn", key, imei, stage, ...extra });
+  try {
+    const images = env.IMAGES;
+    if (!images) return fail("transform", { error: "IMAGES binding missing" });
+
+    const claimKey = `media_claim:${key}`;
+    try {
+      if ((await env.TS_IDEMPOTENCY.get(claimKey)) !== null) {
+        log({
+          event: "postimg_media_skipped",
+          level: "info",
+          key,
+          imei,
+          reason: "already_claimed",
+        });
+        return;
+      }
+      await env.TS_IDEMPOTENCY.put(claimKey, JSON.stringify({ claimedAt: Date.now() }), {
+        expirationTtl: MEDIA_CLAIM_TTL_S,
+      });
+    } catch (err) {
+      return fail("claim", { error: errMsg(err).slice(0, 200) });
+    }
+
+    let avif: Awaited<ReturnType<typeof toDeviceAvif>>;
+    try {
+      avif = await toDeviceAvif(images, source);
+    } catch (err) {
+      const code = (err as { code?: unknown }).code;
+      return fail("transform", {
+        ...(typeof code === "number" ? { code } : {}),
+        error: errMsg(err).slice(0, 200),
+      });
+    }
+    if (!avif.ok) {
+      return avif.reason === "too_large"
+        ? fail("too_large", { bytes: avif.bytes })
+        : fail("transform", { contentType: avif.contentType });
+    }
+
+    const caption = [...title].slice(0, 160).join("");
+    try {
+      const sent = await deliver(
+        imei,
+        { pages: [], media: { mimeType: "image/avif", data: avif.data, caption } },
+        env,
+        { key },
+      );
+      log({
+        event: "postimg_media_sent",
+        level: "info",
+        key,
+        imei,
+        quality: avif.quality,
+        bytes: avif.bytes,
+        count: sent.count,
+      });
+    } catch (err) {
+      const ipc = err instanceof IpcMediaError ? err : undefined;
+      fail("send", {
+        ...(ipc
+          ? { status: ipc.status, ...(ipc.code !== undefined ? { code: ipc.code } : {}) }
+          : {}),
+        quality: avif.quality,
+        bytes: avif.bytes,
+        error: errMsg(err).slice(0, 200),
+      });
+    }
+  } catch (err) {
+    fail("transform", { error: errMsg(err).slice(0, 200) });
+  }
 }
 
 /** Text-only commit plus the fallback reply; shared by both halves. */

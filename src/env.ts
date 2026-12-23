@@ -14,6 +14,8 @@ export interface Env extends CallBindings {
   TS_CONTEXT: KVNamespace;
   TS_CACHE: KVNamespace;
   TS_TRACKS: KVNamespace;
+  /** Cloudflare Images binding; `!postimg` device image only (PRD §8 D17). Optional: absent → the image step logs and skips. */
+  IMAGES?: ImagesBinding;
 
   // Vars (non-secret)
   TRAILSCRIBE_ENV: string;

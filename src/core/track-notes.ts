@@ -25,6 +25,8 @@ export interface TrackPostEntry {
   url: string;
   /** The words sent with the post, retold in the track post (#393). */
   caption?: string;
+  /** The post hints that a place is home, so its own page has no pin (#404). */
+  homeHint?: boolean;
 }
 
 /** The stored value under `track_notes:<imei>`. */
@@ -53,12 +55,15 @@ export interface TrackPromptNote {
 export interface TrackPostLink {
   title: string;
   url: string;
+  /** The words sent with the post. */
+  caption?: string;
+  /** The post hints that a place is home, so its own page has no pin (#404). */
+  homeHint?: boolean;
 }
 
 /** A post of the outing, with what the track narrative needs from it (#393). */
 export interface TrackPromptPost extends TrackPostLink {
   sentAt: number;
-  caption?: string;
 }
 
 /** The notes and posts that belong to one closed track session. */
@@ -217,6 +222,7 @@ export function selectSessionEntries(
           url: e.url,
           sentAt: e.sentAt,
           ...(words !== "" ? { caption: words } : {}),
+          ...(e.homeHint === true ? { homeHint: true } : {}),
         };
       }),
   };

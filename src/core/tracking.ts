@@ -1308,6 +1308,7 @@ export async function handleStopTrack(
           weather: typeof weather === "string" ? weather : undefined,
           env,
           posts: outing.posts,
+          words: outing.notes.map((n) => n.text),
         }),
       );
       journalUrl = post.url;

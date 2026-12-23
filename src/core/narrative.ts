@@ -12,6 +12,7 @@ import {
   spokenMiles,
   knownPlace,
 } from "./plain-words.js";
+import { withoutDoors } from "./home-hint.js";
 import {
   outingSeconds,
   type RouteShape,
@@ -117,6 +118,7 @@ const JOURNAL_VOICE = [
   "- You may say how those facts feel: that heat, cold or wind, the light or dark of that hour, legs after a real climb on foot. No aches, stiffness or pain unless YOUR WORDS mention them.",
   "- Add nothing else. No people, animals, plants, landmarks, roads, views, sounds or smells. No clothes or gear. No stops, pauses, gestures or small actions, and no events, thoughts, reasons or destinations that are not below.",
   "- Retell YOUR WORDS, never quote them. Keep the meaning and the attitude, change the wording. Keep them small: add no detail around them, and where they are unclear, say less instead of guessing.",
+  '- Never say or hint that a place is home, or where you live or sleep, unless YOUR WORDS say so. An outing starts and ends at a place: write "Set out" or "Out", never "Out the door" or "door to door".',
   "- The weather is one reading at one moment. Do not stretch it over the whole day.",
   "- Light and sky agree with the local time: at night it is dark. Give a clock time only when FACTS gives one and the hour matters.",
   "- Last, check each sentence. If it tells something you did, saw or had, and that is not below, cut it. A short true entry beats a full one.",
@@ -280,7 +282,7 @@ export async function generateNarrative(input: NarrativeInput): Promise<Narrativ
   const userPrompt = buildUserPrompt(input);
   const systemPrompt = `${JOURNAL_VOICE}\n\n${hasNote(input) ? POST_WITH_WORDS : POST_NO_WORDS}`;
 
-  const { data, usage } = await runNarrativeCall({
+  const { data: raw, usage } = await runNarrativeCall({
     env: input.env,
     model: input.env.LLM_MODEL || DEFAULT_MODEL,
     systemPrompt,
@@ -292,7 +294,12 @@ export async function generateNarrative(input: NarrativeInput): Promise<Narrativ
     watch: input.watch,
   });
 
-  return { title: data.title, haiku: data.haiku, body: data.body, usage };
+  return {
+    title: withoutDoors(raw.title),
+    haiku: withoutDoors(raw.haiku),
+    body: withoutDoors(raw.body),
+    usage,
+  };
 }
 
 /** True when the post came with a non-blank note (bare posts have none). */
@@ -385,7 +392,7 @@ const TrackContentSchema = z.object({
  * publish layer can treat both alike.
  */
 export async function generateTrackNarrative(input: TrackNarrativeInput): Promise<NarrativeOutput> {
-  const { data, usage } = await runNarrativeCall({
+  const { data: raw, usage } = await runNarrativeCall({
     env: input.env,
     model: input.env.LLM_MODEL || DEFAULT_MODEL,
     systemPrompt: `${JOURNAL_VOICE}\n\n${OUTING}`,
@@ -397,7 +404,12 @@ export async function generateTrackNarrative(input: TrackNarrativeInput): Promis
     watch: input.watch,
   });
 
-  return { title: data.title, haiku: data.haiku, body: data.body, usage };
+  return {
+    title: withoutDoors(raw.title),
+    haiku: withoutDoors(raw.haiku),
+    body: withoutDoors(raw.body),
+    usage,
+  };
 }
 
 const ACTIVITY_WORDS: Record<ActivityKind, string> = {

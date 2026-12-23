@@ -13,11 +13,16 @@ set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WATCH="$ROOT/scripts/garmin-spec-watch.sh"
-JSON="$ROOT/materials/garmin-spec-revisions.json"
+COMMITTED="$ROOT/materials/garmin-spec-revisions.json"
 OLD_COMMIT="6edf578^"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+
+# The record as it applies to the PDFs in materials/. A guide whose repo copy is older than the
+# recorded version (`repo_copy`, #392) is tested at the copy's own version and sha256.
+JSON="$TMP/repo-copies.json"
+jq '.documents |= map(. + (.repo_copy // {}))' "$COMMITTED" >"$JSON"
 
 PASSED=0
 FAILED=0
@@ -50,7 +55,7 @@ with_versions() {
   echo "$TMP/json-$1-$2.json"
 }
 
-echo "# The committed JSON agrees with the tracked PDFs"
+echo "# The committed JSON agrees with the tracked PDFs (or names the older copy)"
 for name in "IPC Inbound" "IPC Outbound"; do
   pdf=$(jq -r --arg n "$name" '.documents[] | select(.name == $n) | .pdf' "$JSON")
   want=$(jq -r --arg n "$name" '.documents[] | select(.name == $n) | .sha256' "$JSON")

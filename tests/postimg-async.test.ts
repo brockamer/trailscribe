@@ -363,6 +363,24 @@ describe("#300 !postimg records the post in the open track", () => {
     expect((await readTrackNotes(env, IMEI)).posts[0]).toMatchObject({ id: KEY, sentAt: T });
   });
 
+  test.each([SUCCEEDED, { id: "pred-1", status: "failed", error: "x" }])(
+    "a caption that says home hides the pin and marks the stored post (#404): $status",
+    async (prediction) => {
+      await recordSessionStart(env, JOB.imei, T - 600_000);
+      routeFetch();
+      const job = { ...JOB, caption: "home at last", sentAt: T };
+      await finishPostImg({ env, idemKey: KEY, job, prediction });
+      const sent = JSON.parse(String([...commits(), ...contentsPuts()][0].init?.body)) as {
+        content?: string;
+        variables?: { input: { fileChanges: { additions: { contents: string }[] } } };
+      };
+      const page = sent.content ?? sent.variables?.input.fileChanges.additions[0].contents ?? "";
+      expect(atob(page)).toContain("title:");
+      expect(atob(page)).not.toContain("lat:");
+      expect((await readTrackNotes(env, IMEI)).posts[0].homeHint).toBe(true);
+    },
+  );
+
   test("postimg finishing after Stop stamp is not linked", async () => {
     await recordSessionStart(env, JOB.imei, T - 600_000);
     await markSessionStopped(env, JOB.imei, { startedAt: T - 600_000 }, T + 60_000);

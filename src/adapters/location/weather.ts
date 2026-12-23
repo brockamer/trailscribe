@@ -22,7 +22,8 @@ interface OpenMeteoResponse {
  * Short current-weather string for `(lat, lon)` via Open-Meteo. Returns ≤30
  * characters like `"42°F, 8mph, clear"`. KV-cached at the 2-decimal-degree
  * (~1km) grid for 1 hour — weather doesn't change second-by-second, and
- * tight clustering of repeat positions never re-fetches.
+ * tight clustering of repeat positions never re-fetches. The request carries
+ * the same rounded coordinates as the cache key.
  *
  * Imperial units (PRD personas span US/Iceland/Patagonia; default imperial,
  * future preference toggle). WMO weather_code is mapped via a compact lookup
@@ -73,12 +74,14 @@ export async function currentWeatherDetail(
   // pre-#235 code reading a v2 entry would hand raw JSON straight to the
   // device as the weather string. Old code reads `wx:` and never sees these,
   // so a rollback misses cleanly and re-fetches.
-  const key = `wx:v2:${weatherCell(lat, lon)}`;
+  const cell = weatherCell(lat, lon);
+  const key = `wx:v2:${cell}`;
   const cached = await env.TS_CACHE.get(key);
   if (cached !== null) return parseCached(cached);
 
+  const [cellLat, cellLon] = cell.split(":");
   const url =
-    `${OPEN_METEO_BASE}?latitude=${lat}&longitude=${lon}` +
+    `${OPEN_METEO_BASE}?latitude=${cellLat}&longitude=${cellLon}` +
     `&current=temperature_2m,wind_speed_10m,weather_code` +
     `&daily=sunrise,sunset&forecast_days=1&timezone=auto` +
     `&temperature_unit=fahrenheit&wind_speed_unit=mph`;

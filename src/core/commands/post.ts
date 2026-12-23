@@ -159,6 +159,7 @@ export async function handlePost(cmd: PostCommand, ctx: HandlePostContext): Prom
         lon,
         placeName,
         weather,
+        words: cmd.note,
         env,
       }),
     );
@@ -172,6 +173,7 @@ export async function handlePost(cmd: PostCommand, ctx: HandlePostContext): Prom
     title: narrative.title,
     url: publishResult.url,
     caption: cmd.note,
+    ...(publishResult.homeHint ? { homeHint: true } : {}),
   });
 
   // Context append is best-effort: a failure here doesn't block the user

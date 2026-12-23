@@ -150,7 +150,6 @@ export async function streamMapShareTrack(
       event: "mapshare_fetch_failed",
       level: "warn",
       status: res.status,
-      url,
     });
     throw new MapShareError({
       status: res.status,

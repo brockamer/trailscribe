@@ -37,6 +37,7 @@ The journal repository and its GitHub Pages site are public. Every post TrailScr
 - **Coordinates.** Rounded to `JOURNAL_LOCATION_PRECISION` decimal places. The default, `3`, is about 100 m: it shows the area, not the building. Set it to `omit` to publish the place name alone.
 - **Track posts use the last fix of the session** — where you stopped tracking, not where you started.
 - **A stationary track never publishes coordinates**, whatever the setting. A session that covered less than 200 m (`STATIONARY_KM` in `src/core/track-metrics.ts`) is stationary; a long stop at one point is most likely a home or a camp. Its post keeps the place name only.
+- **A post that hints a place is home publishes no coordinates.** The writer is told not to hint at it. If the finished text still does (a door, a driveway, "left home"), or your own words say it, the post keeps the place name only, and a track post links no other posts. The check is a word list, so a "car door" also hides the location. For an outing it also covers the notes and captions you sent on the way.
 - **The writer of the post text never gets coordinates**, only the place name, so the body cannot quote a finer fix than the frontmatter.
 
 Not covered by the setting:

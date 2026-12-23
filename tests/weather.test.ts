@@ -72,8 +72,8 @@ describe("currentWeather — Open-Meteo fetch", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     const url = String(fetchSpy.mock.calls[0][0]);
     expect(url).toContain("https://api.open-meteo.com/v1/forecast");
-    expect(url).toContain("latitude=37.1682");
-    expect(url).toContain("longitude=-118.5891");
+    expect(url).toContain("latitude=37.17&");
+    expect(url).toContain("longitude=-118.59&");
     expect(url).toContain("current=temperature_2m,wind_speed_10m,weather_code");
     expect(url).toContain("temperature_unit=fahrenheit");
     expect(url).toContain("wind_speed_unit=mph");
@@ -101,6 +101,16 @@ describe("currentWeather — Open-Meteo fetch", () => {
     );
     const result = await currentWeather(40, -100, env);
     expect(result).toContain(label);
+  });
+});
+
+describe("currentWeather — request precision", () => {
+  test("sends the 2-decimal cell that keys the cache", async () => {
+    fetchSpy.mockResolvedValueOnce(jsonResponse(503, {}));
+    await currentWeather(45.1234567, -110.7654321, env);
+    const url = new URL(String(fetchSpy.mock.calls[0][0]));
+    expect(url.searchParams.get("latitude")).toBe("45.12");
+    expect(url.searchParams.get("longitude")).toBe("-110.77");
   });
 });
 

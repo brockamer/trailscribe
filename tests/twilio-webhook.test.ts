@@ -43,3 +43,24 @@ it("validates official Twilio signature example", async () => {
     ),
   ).toBe(false);
 });
+it("stops reading an oversized body without waiting for the other clone branch", async () => {
+  const c = parseCallConfig(callBindings())!;
+  let pulls = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(ctl) {
+      if (++pulls > 1000) return ctl.close();
+      ctl.enqueue(new Uint8Array(1024).fill(97));
+    },
+  });
+  const request = new Request(new URL("/t", c.CALL_PUBLIC_ORIGIN), {
+    method: "POST",
+    headers: {
+      "X-Twilio-Signature": "AAAA",
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body,
+    duplex: "half",
+  } as RequestInit);
+  expect(await verifyTwilioRequest(request, c)).toBe(false);
+  expect(pulls).toBeLessThan(40);
+});

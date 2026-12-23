@@ -42,6 +42,7 @@ import {
   recordTrackInterval,
   recordTrackEvent,
 } from "./core/tracking.js";
+import { findUnknownFields } from "./core/unknown-fields.js";
 
 /**
  * Garmin tracking event codes. mc 0 = Position Report, mc 10 = Start Track,
@@ -199,7 +200,7 @@ export function makeApp() {
    *      safety system"). Position Reports (`messageCode === 0`) and other
    *      non-FT events are logged and dropped.
    *   5. Guard 2 — strip lat/lon when there's no GPS fix (Garmin fills zeros
-   *      per Outbound v2.0.10 §Event Schema V2).
+   *      per Outbound v2.0.12 §Event Schema V2).
    *   6. Parse → orchestrate → reply via IPC Inbound. Errors at any step are
    *      logged and the Worker still returns 200, avoiding Garmin's retry
    *      cascade for app-level failures.
@@ -215,9 +216,7 @@ export function makeApp() {
       return c.text("ok", 200);
     }
 
-    // Read the raw text once so we can both parse it and capture a sample for
-    // the ipc_received diagnostic. Parsing happens after capture so even an
-    // un-parseable body is visible in logs.
+    // Read the raw text first so the logs can state its size even when it does not parse.
     const rawBody = await c.req.text();
     let body: unknown;
     try {
@@ -232,11 +231,9 @@ export function makeApp() {
       return c.text("ok", 200);
     }
 
-    // Diagnostic: log envelope shape on every webhook POST so we can see what
-    // Garmin actually sends. Counts events, lists top-level keys, and snapshots
-    // the first 1KB of raw body. One log per webhook (low volume — Garmin IPC
-    // batches per-device). Not gated on any flag — this is metadata about the
-    // shape, not payload contents.
+    // Diagnostic: log the envelope shape on every webhook POST (event count,
+    // message codes, top-level keys), never its content. One line per webhook.
+    const events: unknown = (body as { Events?: unknown } | null)?.Events;
     log({
       event: "ipc_received",
       level: "info",
@@ -249,22 +246,20 @@ export function makeApp() {
         body && typeof body === "object" && !Array.isArray(body)
           ? Object.keys(body as Record<string, unknown>)
           : [],
-      eventsLength: Array.isArray((body as { Events?: unknown })?.Events)
-        ? (body as { Events: unknown[] }).Events.length
+      eventsLength: Array.isArray(events) ? events.length : null,
+      messageCodes: Array.isArray(events)
+        ? events.map((e: { messageCode?: unknown } | null) =>
+            typeof e?.messageCode === "number" ? e.messageCode : null,
+          )
         : null,
-      rawBodySample:
-        Array.isArray((body as GarminEnvelope)?.Events) &&
-        (body as GarminEnvelope).Events.some(
-          (e) => typeof e?.freeText === "string" && looksLikeCallAttempt(e.freeText),
-        )
-          ? "[omitted: private call]"
-          : rawBody.slice(0, 1024),
     });
+
+    logUnknownFields(body);
 
     // Env gate (#212). A malformed secret (a newline-damaged IMEI_ALLOWLIST, a
     // production dry-run) would otherwise degrade to "accept nothing" or "send
-    // nothing" with no error. Stop here, after `ipc_received` has put the lost
-    // message on record. Still 200: Garmin's retry escalator cannot repair
+    // nothing" with no error. Stop here, after `ipc_received` has recorded that
+    // a message arrived. Still 200: Garmin's retry escalator cannot repair
     // config, and a fault left for 5 days suspends the tenant (decision on #212).
     const envCheck = checkEnv(c.env);
     if (!envCheck.ok) {
@@ -648,7 +643,6 @@ async function handleEvent(
       level: "info",
       imei: event.imei,
       reason: "non-command",
-      freeTextPreview: logSafeFreeText(trimmed)?.slice(0, 80) ?? null,
       key,
     });
     await markCompleted(env, key);
@@ -771,6 +765,17 @@ function base64DecodedLength(b64: string): number {
   const clean = b64.replace(/\s/g, "");
   const padding = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
   return Math.floor((clean.length * 3) / 4) - padding;
+}
+
+/** One line when the body has fields the code does not know (#399): names and kinds, never values. */
+function logUnknownFields(body: unknown): void {
+  try {
+    const unknown = findUnknownFields(body);
+    if (unknown) log({ event: "ipc_unknown_fields", level: "warn", ...unknown });
+  } catch {
+    // A diagnostic must never fail the request path. The error text is left out: it could quote the body.
+    log({ event: "ipc_unknown_fields_failed", level: "warn" });
+  }
 }
 
 function isGarminEnvelope(body: unknown): body is GarminEnvelope {

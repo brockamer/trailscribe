@@ -172,7 +172,7 @@ the one SMS. Decision: [`PRD.md`](PRD.md) §8 D12. Design, limits and risks:
 **Request 2 — Replicate → Worker** (`POST /replicate/callback?key=<idempotency key>`):
 
 1. The env gate (#212) runs first; an invalid env answers 503.
-2. Read the raw body once as text and verify the signature. Failure answers 401.
+2. Read the raw body once as text, up to 256 KiB, and verify the signature. A larger body answers 413 (`replicate_body_too_large`); a failed signature answers 401.
 3. Apply the answer table below.
 4. Write `finishStartedAt` into the job record (best-effort), answer 200, and run the finish inside `ctx.waitUntil`.
 5. `finishPostImg`: on `succeeded`, download the image, record the image ledger (checkpoint `ledger_image`), commit post and image together (checkpoint `publish`) and append the context. On any other terminal status, or a failed download, commit text-only (checkpoint `publish`). A publish failure marks the record `failed` and produces the `Error:` reply, which step 6 still sends.
@@ -257,7 +257,7 @@ that the post failed; for a live check, use `wrangler tail`.
 
 ## Data contracts
 
-- **Inbound (Garmin → us):** `{ Version, Events: [GarminEvent, …] }` — schema V2 with tolerance for V3/V4 extras. Since Outbound v2.0.9, `imei` can be a comma-separated list (a message sent via Internet from a multi-device account); `handleEvent` takes the first allowlisted IMEI as the sender and reply recipient, and logs `imei_multi`. A V4 media event logs `media_event` with its metadata, never the bytes or the transcription. See [`materials/Garmin IPC Outbound.pdf`](../materials/Garmin%20IPC%20Outbound.pdf) (v2.0.10).
+- **Inbound (Garmin → us):** `{ Version, Events: [GarminEvent, …] }` — schema V2 with tolerance for V3/V4 extras. Since Outbound v2.0.9, `imei` can be a comma-separated list (a message sent via Internet from a multi-device account); `handleEvent` takes the first allowlisted IMEI as the sender and reply recipient, and logs `imei_multi`. A V4 media event logs `media_event` with its metadata, never the bytes or the transcription. See the [Garmin IPC Outbound guide](https://developer.garmin.com/inReach/IPC_Outbound.pdf) (v2.0.12; the copy in `materials/` is v2.0.10).
 - **Outbound (us → Garmin):** `POST /api/Messaging/Message` with `{ Messages: [{ Recipients: [imei], Sender, Timestamp: "/Date(ms)/", Message }] }`. We page most replies at 160 chars per message into two-SMS replies, and `!ai`/`!brief`/`!camp`/`!help` send one message of up to 1600 UTF-8 bytes (PRD §8 D16, #336); the API maximum has been 1600 since Inbound v3.1.2, and #284 verified intact 300/1600-char ASCII messages over satellite. That maximum counts UTF-8 bytes, not characters: #285 saw a 1616-byte message with accents and an emoji cut silently to its first 1600 bytes (HTTP 200, `count: 1`). The 160-char paging and ≤320-char reply contract remain pending a separate approved design. See [`materials/Garmin IPC Inbound.pdf`](../materials/Garmin%20IPC%20Inbound.pdf) (v3.1.4).
 - **Auth:** incoming = the raw `GARMIN_INBOUND_TOKEN` in the `X-Outbound-Auth-Token` header (Garmin does not use `Authorization: Bearer`; PRD §8 D1); outgoing = `X-API-Key: <GARMIN_IPC_INBOUND_API_KEY>`.
 

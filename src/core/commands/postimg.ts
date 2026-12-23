@@ -268,7 +268,7 @@ export async function finishPostImg(args: {
     });
   }
 
-  let published: { url: string };
+  let published: { url: string; homeHint?: boolean };
   try {
     published = await withCheckpoint(env, idemKey, "publish", () =>
       publishPostWithImage({
@@ -279,6 +279,7 @@ export async function finishPostImg(args: {
         lon: job.lon,
         placeName: job.placeName,
         weather: job.weather,
+        words: job.caption,
         env,
         image: {
           bytes: paid.bytes,
@@ -296,6 +297,7 @@ export async function finishPostImg(args: {
     title: job.narrative.title,
     url: published.url,
     caption: job.caption,
+    ...(published.homeHint ? { homeHint: true } : {}),
   });
   await appendPostImgContext(env, idemKey, job);
   return {
@@ -412,7 +414,7 @@ async function publishTextOnly(
   job: Omit<PostImgJob, "predictionId" | "createdAt">,
   sentAt: number,
 ): Promise<CommandResult> {
-  let published: { url: string };
+  let published: { url: string; homeHint?: boolean };
   try {
     published = await withCheckpoint(env, idemKey, "publish", () =>
       publishPost({
@@ -423,6 +425,7 @@ async function publishTextOnly(
         lon: job.lon,
         placeName: job.placeName,
         weather: job.weather,
+        words: job.caption,
         env,
       }),
     );
@@ -435,6 +438,7 @@ async function publishTextOnly(
     title: job.narrative.title,
     url: published.url,
     caption: job.caption,
+    ...(published.homeHint ? { homeHint: true } : {}),
   });
   await appendPostImgContext(env, idemKey, job);
   return { body: `Posted: ${job.narrative.title}${FALLBACK_SUFFIX}`, journalUrl: published.url };

@@ -1746,6 +1746,19 @@ describe("handleStopTrack — track notes (#300)", () => {
     expect(left.posts).toEqual([]);
   });
 
+  test("Stop passes the notes and a post's home mark to the publisher (#404)", async () => {
+    const env = makeTestEnv();
+    const { publishSpy } = await stubHappyPath(env);
+    const post = { sentAt: S + 5 * 60_000, title: "A", url: "https://x.test/a", homeHint: true };
+    await putJSON(env.TS_TRACKS, KEY, {
+      notes: [{ id: "n", sentAt: S + 12 * 60_000, text: "home soon" }],
+      posts: [{ id: "p", ...post }],
+    });
+    await handleStopTrack(STOP_EVENT, env, "idem-404");
+    expect(publishSpy.mock.calls[0][0].words).toEqual(["home soon"]);
+    expect(publishSpy.mock.calls[0][0].posts).toEqual([post]);
+  });
+
   test("no store: narrative input carries empty notes and posts", async () => {
     const env = makeTestEnv();
     const { narrativeSpy, publishSpy } = await stubHappyPath(env);

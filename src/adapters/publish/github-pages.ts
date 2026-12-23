@@ -6,9 +6,11 @@ import {
   type SamplingAssessment,
   type TrackMetrics,
 } from "../../core/track-metrics.js";
+import { homeHint, withoutPlaces } from "../../core/home-hint.js";
 import { exactDuration } from "../../core/plain-words.js";
 import { formatHaiku, kmToMi, mToFt } from "../../core/units.js";
 import type { TrackPostLink } from "../../core/track-notes.js";
+import { log } from "../logging/worker-logs.js";
 
 const RETRY_DELAYS_MS = [1000, 4000, 16000] as const;
 const MAX_SLUG_COLLISION_ATTEMPTS = 10;
@@ -21,6 +23,8 @@ export interface PublishPostArgs {
   lon?: number;
   placeName?: string;
   weather?: string;
+  /** The words sent with the command. Never published; checked for a hint of home (#404). */
+  words?: string;
   env: Env;
   /** Injectable for tests; defaults to setTimeout. */
   delay?: (ms: number) => Promise<void>;
@@ -32,6 +36,8 @@ export interface PublishPostResult {
   url: string;
   path: string;
   sha: string;
+  /** Set when the post hints that a place is home, so it has no pin (#404). */
+  homeHint?: true;
 }
 
 export class PublishError extends Error {
@@ -130,10 +136,11 @@ async function publishMarkdown(args: {
  */
 export async function publishPost(args: PublishPostArgs): Promise<PublishPostResult> {
   const { title, haiku, body, lat, lon, placeName, weather, env } = args;
+  const hidePin = hintsAtHome("post", [title, haiku, body], [args.words], [placeName]);
   const now = (args.now ?? (() => new Date()))();
   const delay = args.delay ?? defaultDelay;
 
-  return publishMarkdown({
+  const result = await publishMarkdown({
     env,
     title,
     now,
@@ -148,9 +155,10 @@ export async function publishPost(args: PublishPostArgs): Promise<PublishPostRes
         lon,
         placeName,
         weather,
-        precision: journalLocationPrecision(env),
+        precision: hidePin ? "omit" : journalLocationPrecision(env),
       }),
   });
+  return hidePin ? { ...result, homeHint: true } : result;
 }
 
 /**
@@ -278,6 +286,31 @@ interface RenderArgs {
   placeName?: string;
   weather?: string;
   precision: LocationPrecision;
+}
+
+/**
+ * True when a post hints that a place is home: in its published `text`, or in
+ * the `words` the operator sent, which the writer retells but may soften. The
+ * post then publishes without coordinates, because the two together would mark
+ * a dwelling (#404, PRD §8 D11). A fault here also hides them, and never costs
+ * the post. The log line carries no wording.
+ */
+function hintsAtHome(
+  kind: string,
+  text: readonly string[],
+  words: readonly (string | undefined)[],
+  places: readonly (string | undefined)[],
+): boolean {
+  let from: "text" | "words" | "error" | undefined;
+  try {
+    const found = (list: readonly (string | undefined)[]): boolean =>
+      homeHint(...list.map((t) => withoutPlaces(t ?? "", places))) !== undefined;
+    from = found(text) ? "text" : found(words) ? "words" : undefined;
+  } catch {
+    from = "error";
+  }
+  if (from !== undefined) log({ event: "journal_home_hint", level: "warn", kind, from });
+  return from !== undefined;
 }
 
 /**
@@ -468,6 +501,7 @@ export async function publishPostWithImage(
   args: PublishPostWithImageArgs,
 ): Promise<PublishPostWithImageResult> {
   const { title, haiku, body, lat, lon, placeName, weather, env, image } = args;
+  const hidePin = hintsAtHome("postimg", [title, haiku, body], [args.words], [placeName]);
   const now = (args.now ?? (() => new Date()))();
 
   const resolved = await resolvePublishPath({ env, title, now });
@@ -489,7 +523,7 @@ export async function publishPostWithImage(
     lon,
     placeName,
     weather,
-    precision: journalLocationPrecision(env),
+    precision: hidePin ? "omit" : journalLocationPrecision(env),
     imagePath,
     baseurl: env.JOURNAL_BASEURL,
   });
@@ -554,6 +588,7 @@ export async function publishPostWithImage(
     sha: commit.oid,
     imagePath,
     commitOid: commit.oid,
+    ...(hidePin ? { homeHint: true as const } : {}),
   };
 }
 
@@ -686,6 +721,8 @@ export interface PublishTrackPostArgs {
   delay?: (ms: number) => Promise<void>;
   /** Injectable for tests; defaults to `new Date(metrics.closedAt)`. */
   now?: () => Date;
+  /** The notes sent during the outing. Never published; checked for a hint of home (#404). */
+  words?: readonly string[];
   /** Posts to link under "## Posts from this outing". Ignored for a stationary session (D11). */
   posts?: readonly TrackPostLink[];
 }
@@ -711,6 +748,16 @@ export async function publishTrackPost(args: PublishTrackPostArgs): Promise<Publ
     weather,
     env,
   } = args;
+  // A linked post's title is on this page too, and its own page is one click away.
+  const posts = args.posts ?? [];
+  const homely =
+    hintsAtHome(
+      "track",
+      [title, haiku, body, ...posts.map((p) => p.title)],
+      [...(args.words ?? []), ...posts.map((p) => p.caption)],
+      [startPlace, endPlace],
+    ) || posts.some((p) => p.homeHint === true);
+  const hidePin = homely || unchecked || isStationary(metrics);
   const now = (args.now ?? (() => new Date(metrics.closedAt)))();
   const delay = args.delay ?? defaultDelay;
 
@@ -735,10 +782,10 @@ export async function publishTrackPost(args: PublishTrackPostArgs): Promise<Publ
         weather,
         // A stationary session's end fix is a dwelling or a campsite, and it
         // publishes unattended from the field. No setting re-enables it.
-        precision: unchecked || isStationary(metrics) ? "omit" : journalLocationPrecision(env),
+        precision: hidePin ? "omit" : journalLocationPrecision(env),
         // PRD §8 D11: a linked post page carries its own coordinates, so a
         // stationary session never links any, whatever the precision setting.
-        posts: unchecked || isStationary(metrics) ? [] : (args.posts ?? []),
+        posts: hidePin ? [] : posts,
       }),
   });
 }

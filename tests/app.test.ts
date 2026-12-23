@@ -159,6 +159,20 @@ describe("Worker /garmin/ipc — intercept policy (PRD §8 D10, #122)", () => {
     expect(kvSize(env.TS_IDEMPOTENCY)).toBe(1);
   });
 
+  test("the intercept_skipped log carries none of the message text", async () => {
+    const consoleLog = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    await postIpc(envelopeWithFreeText("lunch by the blue gate"), {
+      bearer: env.GARMIN_INBOUND_TOKEN,
+    });
+    const line = consoleLog.mock.calls
+      .map((args) => String(args[0]))
+      .find((l) => l.includes('"intercept_skipped"'));
+    consoleLog.mockRestore();
+    expect(line).toBeDefined();
+    expect(line).not.toContain("blue gate");
+    expect(line).not.toContain("freeTextPreview");
+  });
+
   test("empty freeText is silent-dropped: 200 OK, no IPC reply", async () => {
     const res = await postIpc(envelopeWithFreeText(""), { bearer: env.GARMIN_INBOUND_TOKEN });
     expect(res.status).toBe(200);
@@ -220,7 +234,23 @@ describe("Worker /garmin/ipc — ipc_received envelope-shape diagnostic", () => 
     expect(log!.eventsLength).toBe(1);
     expect(log!.topLevelKeys).toEqual(expect.arrayContaining(["Version", "Events"]));
     expect(typeof log!.bodyBytes).toBe("number");
-    expect(typeof log!.rawBodySample).toBe("string");
+    expect(log!.messageCodes).toEqual([fixture.Events[0].messageCode]);
+  });
+
+  test("no log line carries the text, address or position of an intercepted message", async () => {
+    const body = structuredClone(fixture);
+    Object.assign(body.Events[0], {
+      freeText: "lunch by the blue gate",
+      addresses: [{ address: "pat.doe@example.com" }],
+      point: { ...body.Events[0].point, latitude: 45.1234567, longitude: -110.7654321 },
+    });
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await postIpc(body, { bearer: env.GARMIN_INBOUND_TOKEN });
+    expect(ipcReceivedLog()).toBeDefined();
+    const all = JSON.stringify([...consoleLog.mock.calls, ...consoleError.mock.calls]);
+    consoleError.mockRestore();
+    for (const s of ["blue gate", "pat.doe", "45.1234567", "110.7654321"])
+      expect(all).not.toContain(s);
   });
 
   test("logs ipc_received even when Events array is empty", async () => {
@@ -653,7 +683,7 @@ describe("Worker /garmin/ipc — media_event diagnostic (Outbound V4, #282)", ()
       transportMode: null,
     });
     const event = mediaFixture.Events[0];
-    for (const line of lines.filter((l) => l.event !== "ipc_received")) {
+    for (const line of lines) {
       const text = JSON.stringify(line);
       expect(text).not.toContain(event.mediaBytes);
       expect(text).not.toContain(event.transcription);

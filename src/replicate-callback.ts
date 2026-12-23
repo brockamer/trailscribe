@@ -1,4 +1,5 @@
 import type { Env } from "./env.js";
+import { readCappedText } from "./core/capped-body.js";
 import { verifyReplicateWebhook } from "./adapters/ai/replicate-webhook.js";
 import { isTerminalStatus, type ReplicatePrediction } from "./adapters/ai/replicate.js";
 import { deleteJob, finishInProgress, markFinishStarted, readJob, type Job } from "./core/jobs.js";
@@ -6,6 +7,9 @@ import { markFailed, readRecord } from "./core/idempotency.js";
 import { deliverCommandResult } from "./core/delivery.js";
 import { finishPostImg, sendPostImgMedia } from "./core/commands/postimg.js";
 import { log } from "./adapters/logging/worker-logs.js";
+
+/** Real callbacks are a few KB (prompt, logs, metrics, output URL). */
+const MAX_CALLBACK_BYTES = 256 * 1024;
 
 /**
  * `POST /replicate/callback?key=<idemKey>` (#268, spec §5.2 and §8).
@@ -23,7 +27,11 @@ export async function handleReplicateCallback(
   opts: { now?: () => number } = {},
 ): Promise<Response> {
   const now = opts.now ?? Date.now;
-  const rawBody = await request.text();
+  const rawBody = await readCappedText(request, MAX_CALLBACK_BYTES);
+  if (rawBody === null) {
+    log({ event: "replicate_body_too_large", level: "warn", limit: MAX_CALLBACK_BYTES });
+    return new Response("too large", { status: 413 });
+  }
 
   const verdict = await verifyReplicateWebhook(request.headers, rawBody, env, { now });
   if (!verdict.ok) {
@@ -48,7 +56,6 @@ export async function handleReplicateCallback(
     predictionId: prediction?.id ?? null,
     status: prediction?.status ?? null,
     predictTime: prediction?.metrics?.predict_time ?? null,
-    rawBodySample: rawBody.slice(0, 2048),
   });
 
   if (key === null || key.length === 0) return ignored("no_key", key);

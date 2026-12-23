@@ -389,6 +389,36 @@ describe("generateTrackNarrative — under-sampled tracks (#230)", () => {
   });
 });
 
+describe("no post hints that a place is home (#404)", () => {
+  const DOORS = {
+    title: "Out the door by six",
+    haiku: "out the door\nb\nc",
+    body: "Out the door.",
+  };
+  const PLAIN = { title: "Out by six", haiku: "out\nb\nc", body: "Out." };
+  const metrics = {
+    pingCount: 9,
+    startedAt: Date.parse("2026-09-12T12:01:00Z"),
+    closedAt: Date.parse("2026-09-12T12:16:00Z"),
+    durationSeconds: 900,
+    distanceKm: 1.5,
+    pace: { avgKmh: 6, p50Kmh: 6, p95Kmh: 7 },
+    elevation: { gainM: 0, lossM: 0, minM: 10, maxM: 10 },
+    routeShape: "loop" as const,
+    activityHint: "walk" as const,
+  };
+
+  test.each([
+    ["short", () => generateNarrative({ note: "x", env })],
+    ["track", () => generateTrackNarrative({ metrics, env })],
+  ] as const)("%s: the writer is told, and the door phrases are reworded", async (_k, run) => {
+    fetchSpy.mockResolvedValueOnce(jsonResponse(DOORS));
+    expect(await run()).toMatchObject(PLAIN);
+    const body = String((fetchSpy.mock.calls[0][1] as RequestInit).body);
+    expect(body).toContain("Never say or hint that a place is home");
+  });
+});
+
 describe("generateNarrative — bare post voice and time grounding (#240)", () => {
   async function promptsFor(input: Parameters<typeof generateNarrative>[0]) {
     fetchSpy.mockResolvedValueOnce(jsonResponse({ title: "T", haiku: "a\nb\nc", body: "B" }));

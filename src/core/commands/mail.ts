@@ -7,6 +7,7 @@ import { recordTransaction } from "../ledger.js";
 import { appendEvent } from "../context.js";
 import { withCheckpoint, markFailed } from "../idempotency.js";
 import { log } from "../../adapters/logging/worker-logs.js";
+import { maskAddress } from "../mask-address.js";
 
 type MailCommand = Extract<ParsedCommand, { type: "mail" }>;
 
@@ -62,7 +63,7 @@ export async function handleMail(cmd: MailCommand, ctx: HandleMailContext): Prom
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    log({ event: "mail_send_failed", level: "error", imei, to: cmd.to, error: msg });
+    log({ event: "mail_send_failed", level: "error", imei, error: maskAddress(msg, cmd.to) });
     await markFailed(env, idemKey, `mail: ${msg}`);
     if (err instanceof ResendError) {
       return { body: `Mail failed: ${msg.slice(0, 80)}` };

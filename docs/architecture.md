@@ -172,7 +172,7 @@ the one SMS. Decision: [`PRD.md`](PRD.md) §8 D12. Design, limits and risks:
 **Request 2 — Replicate → Worker** (`POST /replicate/callback?key=<idempotency key>`):
 
 1. The env gate (#212) runs first; an invalid env answers 503.
-2. Read the raw body once as text and verify the signature. Failure answers 401.
+2. Read the raw body once as text, up to 256 KiB, and verify the signature. A larger body answers 413 (`replicate_body_too_large`); a failed signature answers 401.
 3. Apply the answer table below.
 4. Write `finishStartedAt` into the job record (best-effort), answer 200, and run the finish inside `ctx.waitUntil`.
 5. `finishPostImg`: on `succeeded`, download the image, record the image ledger (checkpoint `ledger_image`), commit post and image together (checkpoint `publish`) and append the context. On any other terminal status, or a failed download, commit text-only (checkpoint `publish`). A publish failure marks the record `failed` and produces the `Error:` reply, which step 6 still sends.

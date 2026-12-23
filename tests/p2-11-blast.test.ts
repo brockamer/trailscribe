@@ -136,6 +136,24 @@ describe("P2-11 !blast — partial failure", () => {
     const [, messages] = sendReplyMock.mock.calls[0];
     expect(messages).toEqual(["Blasted to 2 (1 failed)."]);
   });
+
+  test("the failure log names the recipient by number, never by address", async () => {
+    fetchSpy = vi.fn(async (_url: URL | RequestInfo, init?: RequestInit) => {
+      const { to } = JSON.parse(String(init?.body)) as { to: string | string[] };
+      return jsonResponse({ message: `bad to: ${String(to)}` }, 400);
+    });
+    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch;
+
+    await postIpc(envelope("!blast failing test"));
+
+    const lines = errSpy.mock.calls
+      .map((c) => String(c[0]))
+      .filter((l) => l.includes('"blast_send_failed"'))
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines.map((l) => l.recipientNumber)).toEqual([1, 2, 3]);
+    for (const l of lines) expect(l.error).toBe("bad to: [address]");
+    expect(JSON.stringify(lines)).not.toContain("@");
+  });
 });
 
 describe("P2-11 !blast — no `all` group configured", () => {

@@ -6,6 +6,7 @@ import { resolve as resolveAlias } from "../addressbook.js";
 import { recordTransaction } from "../ledger.js";
 import { withCheckpoint, markFailed } from "../idempotency.js";
 import { log } from "../../adapters/logging/worker-logs.js";
+import { maskAddress } from "../mask-address.js";
 
 type BlastCommand = Extract<ParsedCommand, { type: "blast" }>;
 
@@ -74,8 +75,8 @@ export async function handleBlast(
             event: "blast_send_failed",
             level: "warn",
             imei,
-            to,
-            error: err instanceof Error ? err.message : String(err),
+            recipientNumber: sent + failed,
+            error: maskAddress(err instanceof Error ? err.message : String(err), to),
           });
         }
       }

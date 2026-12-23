@@ -1,4 +1,6 @@
 import type { CallConfig } from "../../core/call/config.js";
+import { readCappedText } from "../../core/capped-body.js";
+const MAX_FORM_BYTES = 16384;
 /** Verify form callbacks against the exact public URL; never trust forwarded host headers. */
 export async function verifyTwilioRequest(request: Request, c: CallConfig): Promise<boolean> {
   try {
@@ -8,8 +10,10 @@ export async function verifyTwilioRequest(request: Request, c: CallConfig): Prom
     if (!signature || request.method !== "POST") return false;
     if (!request.headers.get("Content-Type")?.startsWith("application/x-www-form-urlencoded"))
       return false;
-    const raw = await request.clone().text();
-    if (new TextEncoder().encode(raw).length > 16384) return false;
+    // Refuse a declared oversize before cloning; the route reads the original afterwards.
+    if (Number(request.headers.get("Content-Length")) > MAX_FORM_BYTES) return false;
+    const raw = await readCappedText(request.clone(), MAX_FORM_BYTES);
+    if (raw === null) return false;
     const form = new URLSearchParams(raw);
     let content = request.url;
     for (const key of [...new Set(form.keys())].sort()) {

@@ -6,6 +6,7 @@ import { resolve as resolveAlias, isValidEmail } from "../addressbook.js";
 import { recordTransaction } from "../ledger.js";
 import { withCheckpoint, markFailed } from "../idempotency.js";
 import { log } from "../../adapters/logging/worker-logs.js";
+import { maskAddress } from "../mask-address.js";
 
 type ShareCommand = Extract<ParsedCommand, { type: "share" }>;
 
@@ -80,7 +81,7 @@ export async function handleShare(
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    log({ event: "share_send_failed", level: "error", imei, error: msg });
+    log({ event: "share_send_failed", level: "error", imei, error: maskAddress(msg, recipient) });
     await markFailed(env, idemKey, `share: ${msg}`);
     if (err instanceof ResendError) {
       return { body: `Share failed: ${msg.slice(0, 80)}` };

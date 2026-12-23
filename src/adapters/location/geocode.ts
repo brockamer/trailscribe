@@ -32,7 +32,8 @@ export function geocodeCell(lat: number, lon: number): string {
  * Reverse-geocode `(lat, lon)` to a short human-readable place name suitable
  * for embedding in a 320-char SMS reply. KV-cached at the rounded
  * 4-decimal-degree (~11m) grid for 24 hours so repeat positions don't re-hit
- * Nominatim, which has a 1-req/sec polite-use policy.
+ * Nominatim, which has a 1-req/sec polite-use policy. The request carries the
+ * same rounded coordinates as the cache key.
  *
  * Caller responsibility: never invoke when lat/lon are absent or both zero
  * (orchestrator strips them in P1-01).
@@ -41,11 +42,13 @@ export function geocodeCell(lat: number, lon: number): string {
  * instead of throwing, since geocoding is enrichment, not core functionality.
  */
 export async function reverseGeocode(lat: number, lon: number, env: Env): Promise<string> {
-  const key = `geo:${geocodeCell(lat, lon)}`;
+  const cell = geocodeCell(lat, lon);
+  const key = `geo:${cell}`;
   const cached = await env.TS_CACHE.get(key);
   if (cached !== null) return cached;
 
-  const url = `${NOMINATIM_BASE}?format=jsonv2&lat=${lat}&lon=${lon}`;
+  const [cellLat, cellLon] = cell.split(":");
+  const url = `${NOMINATIM_BASE}?format=jsonv2&lat=${cellLat}&lon=${cellLon}`;
   let res: Response;
   try {
     res = await fetch(url, { headers: { "User-Agent": USER_AGENT } });

@@ -244,9 +244,11 @@ describe("Worker /garmin/ipc — ipc_received envelope-shape diagnostic", () => 
       addresses: [{ address: "pat.doe@example.com" }],
       point: { ...body.Events[0].point, latitude: 45.1234567, longitude: -110.7654321 },
     });
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
     await postIpc(body, { bearer: env.GARMIN_INBOUND_TOKEN });
     expect(ipcReceivedLog()).toBeDefined();
-    const all = JSON.stringify(consoleLog.mock.calls);
+    const all = JSON.stringify([...consoleLog.mock.calls, ...consoleError.mock.calls]);
+    consoleError.mockRestore();
     for (const s of ["blue gate", "pat.doe", "45.1234567", "110.7654321"])
       expect(all).not.toContain(s);
   });

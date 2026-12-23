@@ -664,6 +664,18 @@ describe("#300 !post during an open track", () => {
     expect(posts[0].url).toMatch(/^https:\/\/brockamer\.github\.io\/trailscribe-journal\//);
   });
 
+  test("words that say home hide the pin and mark the stored post (#404)", async () => {
+    routeHappy();
+    await recordSessionStart(env, IMEI, TS - 600_000);
+    await postIpc(envelope("!post home at last", { ts: TS, gps }));
+    const put = fetchSpy.mock.calls.find(
+      ([u, i]) => String(u).includes("api.github.com") && i?.method === "PUT",
+    );
+    const { content } = JSON.parse(String(put?.[1]?.body)) as { content: string };
+    expect(atob(content)).not.toContain("lat:");
+    expect((await readTrackNotes(env, IMEI)).posts[0].homeHint).toBe(true);
+  });
+
   test("no open session: nothing recorded", async () => {
     routeHappy();
     await postIpc(envelope("!post at the lake", { ts: TS, gps }));

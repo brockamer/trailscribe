@@ -5,7 +5,8 @@ import {
   publishPostWithImage,
   publishTrackPost,
 } from "../src/adapters/publish/github-pages.js";
-import { homeHint, withoutDoors } from "../src/core/home-hint.js";
+import { homeHint, withoutDoors, withoutPlaces } from "../src/core/home-hint.js";
+import type { TrackPostLink } from "../src/core/track-notes.js";
 import type { TrackMetrics } from "../src/core/track-metrics.js";
 import { makeTestEnv } from "./helpers/env.js";
 
@@ -13,7 +14,15 @@ describe("homeHint (#404)", () => {
   test.each([
     "Out the door just after eleven.",
     "Fifty minutes door to door.",
-    "Set out from the front step, then the doorstep.",
+    "Set out from the front step.",
+    "Sat on the doorstep.",
+    "My usual loop.",
+    "Twice round the block.",
+    "Back at mine by ten.",
+    "I slept late.",
+    "We're staying up the hill.",
+    "A cul de sac, then the trail.",
+    "Past my flat.",
     "Left home before dawn.",
     "Back home by noon.",
     "Heading homeward now.",
@@ -44,6 +53,10 @@ describe("homeHint (#404)", () => {
     "A few hundred yards of gravel.",
     "Homestead Valley, clear and warm.",
     "The whole place was quiet.",
+    "Tired legs on the home stretch.",
+    "The lake came into view around the corner.",
+    "Our drive took two hours.",
+    "The morning run was cold.",
   ])("leaves %j alone", (text) => {
     expect(homeHint(text)).toBeUndefined();
   });
@@ -56,7 +69,10 @@ describe("homeHint (#404)", () => {
 describe("withoutDoors (#404)", () => {
   test.each([
     ["Out the door just after nine.", "Out just after nine."],
-    ["Went out the front door into fog.", "Went out into fog."],
+    ["Out the front door before dawn.", "Out before dawn."],
+    ["Fog. Out the door by six.", "Fog. Out by six."],
+    ["I was out the door at 6:10.", "I was out at 6:10."],
+    ["out the door\ncold air", "out\ncold air"],
     ["Half an hour door to door.", "Half an hour start to finish."],
     ["Set out at nine.", "Set out at nine."],
   ])("%j becomes %j", (before, after) => {
@@ -64,8 +80,35 @@ describe("withoutDoors (#404)", () => {
     expect(homeHint(after)).toBeUndefined();
   });
 
-  test("leaves other door wording for homeHint to catch", () => {
-    expect(homeHint(withoutDoors("Shut the door behind me."))).toBe("door");
+  test.each([
+    "Out the front door, locked it behind me.",
+    "Out the door before the family woke.",
+    "Out the door and down the steps.",
+    "Figured out the door code.",
+    "Figured out the door just before noon.",
+    "Shut out the door behind me.",
+    "Out the door-way.",
+    "Out the door by the garden.",
+    "From my door to door of the cafe.",
+    "Went door to door.",
+    "Shut the door behind me.",
+  ])("leaves %j as it is, for homeHint to catch", (text) => {
+    expect(homeHint(withoutDoors(text))).toMatch(/door/);
+  });
+});
+
+describe("withoutPlaces (#404)", () => {
+  test("a place named after a door is not a hint, in any case", () => {
+    const text = withoutPlaces("Clear over door county.", ["Door County, Wisconsin"]);
+    expect(homeHint(text)).toBeUndefined();
+  });
+
+  test("the hint beside the name is still found", () => {
+    expect(homeHint(withoutPlaces("Door County, then home.", ["Door County"]))).toBe("home");
+  });
+
+  test("a one-word name is not removed", () => {
+    expect(homeHint(withoutPlaces("Left home.", ["Home, Kansas"]))).toBe("home");
   });
 });
 
@@ -132,18 +175,19 @@ describe("a post that hints at home publishes no coordinates (#404)", () => {
     activityHint: "mixed",
   };
   const publishers = {
-    post: (t: ReturnType<typeof text>) => publishPost({ ...t, ...at }),
-    postimg: (t: ReturnType<typeof text>) =>
+    post: (t: ReturnType<typeof text>, words?: string) => publishPost({ ...t, ...at, words }),
+    postimg: (t: ReturnType<typeof text>, words?: string) =>
       publishPostWithImage({
         ...t,
         ...at,
+        words,
         image: {
           bytes: new Uint8Array([1]).buffer,
           mimeType: "image/png",
           pathTemplate: "i/{slug}.{ext}",
         },
       }),
-    track: (t: ReturnType<typeof text>, linked = "Linked post") =>
+    track: (t: ReturnType<typeof text>, words?: string, post: Partial<TrackPostLink> = {}) =>
       publishTrackPost({
         ...t,
         metrics,
@@ -151,7 +195,8 @@ describe("a post that hints at home publishes no coordinates (#404)", () => {
         endLon: at.lon,
         endPlace: at.placeName,
         env,
-        posts: [{ title: linked, url: "https://x.test/a" }],
+        words: words === undefined ? [] : ["Fine so far", words],
+        posts: [{ title: "Linked post", url: "https://x.test/a", ...post }],
       }),
   };
 
@@ -170,12 +215,36 @@ describe("a post that hints at home publishes no coordinates (#404)", () => {
       const hints = lines.filter((l) => l.includes("journal_home_hint"));
       expect(hints).toHaveLength(1);
       expect(JSON.parse(hints[0])).toMatchObject({ level: "warn", kind });
-      expect(hints[0]).not.toContain("at nine");
+      expect(JSON.parse(hints[0])).toMatchObject({ from: "text" });
+      expect(hints[0]).not.toMatch(/door|left home|at nine/);
+    });
+
+    test("a hint only in the words sent hides them", async () => {
+      await publishers[kind](text("body", false), "home at last");
+      expect(committed).not.toMatch(/lat:|x\.test|home at last/);
+      expect(lines.join()).toContain('"from":"words"');
+    });
+
+    test("a fault in the check hides them and still publishes", async () => {
+      const broken = { trim: () => "" } as unknown as string;
+      await publishers[kind](text("body", false), broken);
+      expect(committed).toContain('place: "Lake Sabrina"');
+      expect(committed).not.toMatch(/lat:|x\.test/);
     });
   });
 
-  test("a hint in a linked post's title hides them on the track post", async () => {
-    await publishers.track(text("body", false), "Left home early");
-    expect(committed).not.toMatch(/lat:|x\.test/);
+  test.each([{ title: "Left home early" }, { caption: "home at last" }, { homeHint: true }])(
+    "a linked post with %j hides them on the track post",
+    async (post) => {
+      await publishers.track(text("body", false), undefined, post);
+      expect(committed).not.toMatch(/lat:|x\.test/);
+    },
+  );
+
+  test("the result says whether the post hinted", async () => {
+    expect((await publishers.post(text("body", true))).homeHint).toBe(true);
+    expect((await publishers.postimg(text("body", true))).homeHint).toBe(true);
+    expect(await publishers.post(text("body", false))).not.toHaveProperty("homeHint");
+    expect(await publishers.postimg(text("body", false))).not.toHaveProperty("homeHint");
   });
 });

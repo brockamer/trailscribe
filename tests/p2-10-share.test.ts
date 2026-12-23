@@ -114,6 +114,23 @@ afterEach(() => {
 });
 
 describe("P2-10 !share — alias resolution", () => {
+  test("the failure log carries no recipient address", async () => {
+    fetchSpy = makeFetchRouter([
+      {
+        match: (u) => u.includes("api.resend.com"),
+        respond: () => jsonResponse({ message: "bad to: Pat.Doe@example.com" }, 400),
+      },
+    ]);
+    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch;
+
+    await postIpc(envelope("!share to:pat.doe@example.com hi"));
+
+    const line = errSpy.mock.calls
+      .map((c) => String(c[0]))
+      .find((l) => l.includes('"share_send_failed"'));
+    expect(JSON.parse(line!)).toMatchObject({ error: "bad to: [address]" });
+  });
+
   test("alias `home` resolves to mapped email; Resend called with that recipient", async () => {
     fetchSpy = makeFetchRouter([
       {

@@ -87,10 +87,10 @@ it.each([
   expect(logged).not.toContain("PRIVATE_NOTE");
   expect(logged).not.toContain("2025550123");
 });
-it("still logs ordinary command text", async () => {
+it("still logs the text of an unknown command", async () => {
   const env = makeTestEnv();
   const body = structuredClone(fixture);
-  body.Events[0].freeText = "!post hello";
+  body.Events[0].freeText = "!pst hello";
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
   await makeApp().request(
     "/garmin/ipc",
@@ -104,7 +104,7 @@ it("still logs ordinary command text", async () => {
     },
     env,
   );
-  expect(JSON.stringify(log.mock.calls)).toContain("!post hello");
+  expect(JSON.stringify(log.mock.calls)).toContain("!pst hello");
 });
 async function disabledThenEnabled(failFirstSend: boolean) {
   const fetch = vi.fn().mockResolvedValue(Response.json({ accepted: true }));

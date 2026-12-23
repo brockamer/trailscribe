@@ -150,8 +150,8 @@ async function postPrediction(args: CreatePredictionArgs): Promise<{ id: string;
   return { id: body.id, status: typeof body.status === "string" ? body.status : "unknown" };
 }
 
-/** Far above a real 2 MP image. */
-const MAX_OUTPUT_BYTES = 20 * 1024 * 1024;
+/** A real 2 MP image is about 0.5 MB. */
+const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 
 /**
  * Download a finished prediction's image (#268). No Authorization header: the

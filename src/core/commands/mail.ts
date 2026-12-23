@@ -7,6 +7,7 @@ import { recordTransaction } from "../ledger.js";
 import { appendEvent } from "../context.js";
 import { withCheckpoint, markFailed } from "../idempotency.js";
 import { log } from "../../adapters/logging/worker-logs.js";
+import { maskAddress } from "../mask-address.js";
 
 type MailCommand = Extract<ParsedCommand, { type: "mail" }>;
 
@@ -107,12 +108,6 @@ export async function handleMail(cmd: MailCommand, ctx: HandleMailContext): Prom
   }
 
   return { body: `Sent to ${cmd.to}` };
-}
-
-/** `text` with every case-insensitive occurrence of `address` replaced. */
-function maskAddress(text: string, address: string): string {
-  const literal = address.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return text.replace(new RegExp(literal, "gi"), "[address]");
 }
 
 function composeBody(

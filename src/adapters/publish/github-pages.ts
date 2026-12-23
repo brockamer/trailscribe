@@ -816,6 +816,8 @@ function renderTrackMarkdown(a: {
   lines.push(`track:`);
   lines.push(`  started_at: ${new Date(m.startedAt).toISOString()}`);
   lines.push(`  duration_seconds: ${m.durationSeconds}`);
+  // Parked gaps left out (#344); duration_seconds stays the wall-clock span.
+  lines.push(`  moving_seconds: ${m.movingSeconds}`);
   if (!a.unchecked) lines.push(`  distance_mi: ${kmToMi(m.distanceKm).toFixed(2)}`);
   if (a.sampling?.undersampled && !a.unchecked) {
     // distance_mi is the polyline length only; the device's speeds say more ground was covered.

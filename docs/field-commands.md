@@ -42,7 +42,7 @@ The journal repository and its GitHub Pages site are public. Every post TrailScr
 
 Not covered by the setting:
 
-- Track posts also publish `start_place` / `end_place`, start time, duration, distance and elevation gain.
+- Track posts also publish `start_place` / `end_place`, start time, duration, moving time, distance and elevation gain. Moving time leaves out time parked with tracking on: a gap of 15 minutes or more between fixes that covers under 0.5 km, with the device at rest at one end of it. The reply, the text and the small line under it give moving time. A track that never left one place, or with under a minute of moving time, shows the whole time instead.
 - Device replies, `!where`, and `!share` / `!blast` emails carry exact coordinates in their Maps links. They go to you or to recipients you chose, not to the public site.
 - Posts published before 2026-09-24 carry full six-decimal coordinates. A later redaction commit does not remove them from the repository history.
 
@@ -74,7 +74,7 @@ If Garmin delivers the same Stop Track again, TrailScribe resumes from the step 
 
 - The notes and the captions of the `!post` and `!postimg` posts you published during the session are retold in the track post. A post without a caption is known by its title. The AI uses them in its own words. There is no verbatim list of notes.
 - The activity type you pick on the device does not reach TrailScribe. The post works out from the track whether the outing was a drive, a run, a hike or several of these, and stays general when the track does not show it clearly. To settle it, send a note that says it, for example `!note hike up to the lake`. Your words win.
-- Under the text, a small line gives the exact figures, for example `7.4 mi · 2 h 15 min · 1,240 ft up`. A sparse track or a stationary session shows the time only.
+- Under the text, a small line gives the exact figures, for example `7.4 mi · 2 h 15 min · 1,240 ft up`. A sparse track or a stationary session shows the time only. The time is moving time, or the whole time for a track that never left one place or has under a minute of moving time.
 - The track post ends with a "Posts from this outing" list that links those posts. Only plain https post links are listed. A stationary session never gets the list: its post hides coordinates, and a linked post page carries them, so a link would put the location back.
 - A `!post` or `!postimg` still publishing when Stop Track arrives is not linked, and its title does not reach the narrative.
 - Limits per outing: 24 notes (each cut to 160 characters) and 24 linked posts.

@@ -1,5 +1,11 @@
 import type { KmlPing } from "../adapters/location/mapshare.js";
-import { elevationProfile, haversineKm, isAtRest, MOVING_KMH } from "./track-metrics.js";
+import {
+  elevationProfile,
+  haversineKm,
+  isAtRest,
+  movingSeconds,
+  MOVING_KMH,
+} from "./track-metrics.js";
 
 /**
  * What the outing was, read from the track alone (#393). Garmin sends no
@@ -271,7 +277,7 @@ function slowParts(
     const km = pathKm(whole);
     if (km < FOOT_MIN_KM || (anyFast && gap(p.lead, p.to) < SLOW_STRETCH_MS)) return;
     const own = {
-      seconds: Math.round(gap(p.lead, p.to) / 1000),
+      seconds: movingSeconds(whole),
       distanceKm: km,
       gainM: elevationProfile(whole).gainM,
       pace: medianOf(
@@ -333,7 +339,8 @@ function footPart(pings: KmlPing[], skip: number, besideFast: boolean): Activity
   const { gainM } = elevationProfile(pings);
   const climbs = gainM >= HIKE_GAIN_M && gainM / km >= HIKE_GAIN_PER_KM;
   const kind: ActivityKind = median >= RUN_MIN_KMH ? "run" : climbs ? "hike" : "on foot";
-  return { kind, seconds: Math.round(ms / 1000), distanceKm: km, gainM };
+  // The part's own time leaves out parked gaps, as the outing's does (#344).
+  return { kind, seconds: movingSeconds(pings), distanceKm: km, gainM };
 }
 
 function pathKm(pings: KmlPing[]): number {

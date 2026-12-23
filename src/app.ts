@@ -651,7 +651,6 @@ async function handleEvent(
       level: "info",
       imei: event.imei,
       reason: "non-command",
-      freeTextPreview: logSafeFreeText(trimmed)?.slice(0, 80) ?? null,
       key,
     });
     await markCompleted(env, key);

@@ -159,6 +159,20 @@ describe("Worker /garmin/ipc — intercept policy (PRD §8 D10, #122)", () => {
     expect(kvSize(env.TS_IDEMPOTENCY)).toBe(1);
   });
 
+  test("the intercept_skipped log carries none of the message text", async () => {
+    const consoleLog = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    await postIpc(envelopeWithFreeText("lunch by the blue gate"), {
+      bearer: env.GARMIN_INBOUND_TOKEN,
+    });
+    const line = consoleLog.mock.calls
+      .map((args) => String(args[0]))
+      .find((l) => l.includes('"intercept_skipped"'));
+    consoleLog.mockRestore();
+    expect(line).toBeDefined();
+    expect(line).not.toContain("blue gate");
+    expect(line).not.toContain("freeTextPreview");
+  });
+
   test("empty freeText is silent-dropped: 200 OK, no IPC reply", async () => {
     const res = await postIpc(envelopeWithFreeText(""), { bearer: env.GARMIN_INBOUND_TOKEN });
     expect(res.status).toBe(200);

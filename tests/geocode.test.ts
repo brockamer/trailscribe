@@ -86,6 +86,16 @@ describe("reverseGeocode — cache", () => {
   });
 });
 
+describe("reverseGeocode — request precision", () => {
+  test("sends the 4-decimal cell that keys the cache", async () => {
+    fetchSpy.mockResolvedValueOnce(jsonResponse(503, {}));
+    await reverseGeocode(45.1234567, -110.7654321, env);
+    const url = new URL(String(fetchSpy.mock.calls[0][0]));
+    expect(url.searchParams.get("lat")).toBe("45.1235");
+    expect(url.searchParams.get("lon")).toBe("-110.7654");
+  });
+});
+
 describe("reverseGeocode — short-name strategy", () => {
   test("prefers locality > town > village > county when no peak", async () => {
     fetchSpy.mockResolvedValueOnce(

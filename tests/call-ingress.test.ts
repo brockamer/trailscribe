@@ -1,7 +1,9 @@
 import { it, expect, vi, afterEach } from "vitest";
+import { createHmac } from "node:crypto";
 import { makeApp } from "../src/app.js";
 import { makeTestEnv, kvSize } from "./helpers/env.js";
 import { callBindings } from "./helpers/call.js";
+import { parseCallConfig } from "../src/core/call/config.js";
 import { sendReply } from "../src/adapters/outbound/garmin-ipc-inbound.js";
 import type { Env } from "../src/env.js";
 import fixture from "./fixtures/garmin/free-text-ping.json";
@@ -397,4 +399,60 @@ it("an admission-failure reply sends without transport retries, with one 7-day t
   expect(send.mock.calls[0]![3]).toMatchObject({ retryPolicy: "none" });
   expect(puts()).toHaveLength(1);
   expect(puts()[0]![2]).toMatchObject({ expirationTtl: SEVEN_DAYS });
+});
+
+it.each(["GET", "HEAD"])("%s audio reaches the DO only for a 64-hex key", async (method) => {
+  const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+  const env = makeTestEnv({
+    TS_CALLS: {
+      idFromName: () => ({}),
+      get: () => ({ fetch }),
+    } as unknown as DurableObjectNamespace,
+  });
+  const get = (key: string) =>
+    makeApp().request(`/call/audio/${key}?token=t`, { method }, env as Env);
+  const bad = ["a".repeat(63), "a".repeat(65), "A".repeat(64), "call%2Ftest.wav"];
+  for (const key of bad) expect((await get(key)).status).toBe(404);
+  expect(fetch).not.toHaveBeenCalled();
+  expect((await get("0f".repeat(32))).status).toBe(200);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("a signed Twilio form is still readable by the route; an oversized one never reaches the DO", async () => {
+  const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+  const env = makeTestEnv({
+    ...callBindings(),
+    TS_CALLS: {
+      idFromName: () => ({}),
+      get: () => ({ fetch }),
+    } as unknown as DurableObjectNamespace,
+  });
+  const config = parseCallConfig(callBindings())!;
+  const url = `${config.CALL_PUBLIC_ORIGIN}/twilio/call/status?key=k&token=t`;
+  const post = async (fields: Record<string, string>) => {
+    const content =
+      url +
+      Object.keys(fields)
+        .sort()
+        .map((k) => k + fields[k])
+        .join("");
+    const hmac = createHmac("sha1", config.TWILIO_AUTH_TOKEN).update(content).digest("base64");
+    return makeApp().request(
+      url,
+      {
+        method: "POST",
+        headers: {
+          "X-Twilio-Signature": hmac,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: new URLSearchParams(fields).toString(),
+      },
+      env as Env,
+    );
+  };
+  expect((await post({ CallStatus: "completed" })).status).toBe(204);
+  const sent = JSON.parse(fetch.mock.calls[0]![1].body as string);
+  expect(sent).toMatchObject({ CallStatus: "completed", key: "k", token: "t", kind: "status" });
+  expect((await post({ Pad: "x".repeat(16384) })).status).toBe(403);
+  expect(fetch).toHaveBeenCalledTimes(1);
 });

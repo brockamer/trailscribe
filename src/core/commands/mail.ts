@@ -62,7 +62,7 @@ export async function handleMail(cmd: MailCommand, ctx: HandleMailContext): Prom
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    log({ event: "mail_send_failed", level: "error", imei, to: cmd.to, error: msg });
+    log({ event: "mail_send_failed", level: "error", imei, error: maskAddress(msg, cmd.to) });
     await markFailed(env, idemKey, `mail: ${msg}`);
     if (err instanceof ResendError) {
       return { body: `Mail failed: ${msg.slice(0, 80)}` };
@@ -107,6 +107,12 @@ export async function handleMail(cmd: MailCommand, ctx: HandleMailContext): Prom
   }
 
   return { body: `Sent to ${cmd.to}` };
+}
+
+/** `text` with every case-insensitive occurrence of `address` replaced. */
+function maskAddress(text: string, address: string): string {
+  const literal = address.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.replace(new RegExp(literal, "gi"), "[address]");
 }
 
 function composeBody(

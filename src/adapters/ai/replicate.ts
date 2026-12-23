@@ -1,5 +1,6 @@
 import type { Env } from "../../env.js";
 import type { ProviderWatch } from "../../core/types.js";
+import { readCappedBytes } from "../../core/capped-body.js";
 
 /**
  * Replicate predictions API response (subset we consume). The full schema is
@@ -149,6 +150,9 @@ async function postPrediction(args: CreatePredictionArgs): Promise<{ id: string;
   return { id: body.id, status: typeof body.status === "string" ? body.status : "unknown" };
 }
 
+/** Far above a real 2 MP image. */
+const MAX_OUTPUT_BYTES = 20 * 1024 * 1024;
+
 /**
  * Download a finished prediction's image (#268). No Authorization header: the
  * delivery URL is pre-signed object storage and rejects a bearer token.
@@ -166,15 +170,28 @@ export async function fetchOutput(
       predictionId: prediction.id,
     });
   }
-  let res: Response;
-  try {
-    res = await fetchImpl(outputUrl);
-  } catch (e) {
+  if (!isDeliveryUrl(outputUrl)) {
     throw new ImageGenError({
       status: 0,
-      message: `network error fetching generated image: ${e instanceof Error ? e.message : String(e)}`,
+      message: "Replicate output URL is not on replicate.delivery",
       predictionId: prediction.id,
     });
+  }
+  const networkError = (e: unknown) => {
+    // A fetch error can quote the URL; drop any query string.
+    const reason = (e instanceof Error ? e.message : String(e)).replace(/\?\S*/g, "");
+    return new ImageGenError({
+      status: 0,
+      message: `network error fetching generated image: ${reason}`,
+      predictionId: prediction.id,
+    });
+  };
+  let res: Response;
+  try {
+    // Redirects are not documented for output files, so a 3xx is an error.
+    res = await fetchImpl(outputUrl, { redirect: "manual" });
+  } catch (e) {
+    throw networkError(e);
   }
   if (!res.ok) {
     throw new ImageGenError({
@@ -183,12 +200,38 @@ export async function fetchOutput(
       predictionId: prediction.id,
     });
   }
+  let bytes: ArrayBuffer | null;
+  try {
+    bytes = await readCappedBytes(res, MAX_OUTPUT_BYTES);
+  } catch (e) {
+    throw networkError(e);
+  }
+  if (bytes === null) {
+    throw new ImageGenError({
+      status: 0,
+      message: `generated image is over ${MAX_OUTPUT_BYTES} bytes`,
+      predictionId: prediction.id,
+    });
+  }
   return {
-    bytes: await res.arrayBuffer(),
+    bytes,
     mimeType: res.headers.get("content-type") ?? "image/webp",
     model: env.IMAGE_MODEL,
     costUsd: Number.parseFloat(env.IMAGE_COST_PER_CALL_USD) || 0,
   };
+}
+
+/** https on `replicate.delivery` or a subdomain (Replicate's output-files docs). */
+function isDeliveryUrl(value: string): boolean {
+  try {
+    const u = new URL(value);
+    return (
+      u.protocol === "https:" &&
+      (u.hostname === "replicate.delivery" || u.hostname.endsWith(".replicate.delivery"))
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** True for a status after which a prediction never changes again. */

@@ -176,6 +176,27 @@ describe("POST /replicate/callback — signature", () => {
   });
 });
 
+describe("POST /replicate/callback — body size (#405)", () => {
+  test("over 256 KiB → 413 before the signature check, one warn line", async () => {
+    await seedJob();
+    const { res } = await callback({ ...SUCCEEDED, logs: "x".repeat(256 * 1024) });
+    expect(res.status).toBe(413);
+    const events = loggedLines().map((l) => l.event);
+    expect(events.filter((e) => e === "replicate_body_too_large")).toHaveLength(1);
+    expect(events).not.toContain("replicate_signature_ok");
+    expect(events).not.toContain("replicate_signature_failed");
+    expect(sendReplyMock).not.toHaveBeenCalled();
+  });
+
+  test("the callback line carries no body sample", async () => {
+    await seedJob();
+    await callback(SUCCEEDED);
+    const line = loggedLines().find((l) => l.event === "replicate_callback");
+    expect(line).toBeDefined();
+    expect(line).not.toHaveProperty("rawBodySample");
+  });
+});
+
 describe("POST /replicate/callback — decisions (spec §8)", () => {
   test("no key → 200 ignored", async () => {
     const { res, exec } = await callback(SUCCEEDED, { key: null });

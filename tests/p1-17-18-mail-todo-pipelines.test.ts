@@ -260,6 +260,30 @@ describe("P1-17 !mail — Resend 4xx", () => {
     const [, messages] = sendReplyMock.mock.calls[0];
     expect(messages[0]).toMatch(/^Mail failed:/);
   });
+
+  test("the failure log carries no recipient address, even when Resend echoes it", async () => {
+    fetchSpy = makeFetchRouter([
+      {
+        match: (u) => u.includes("api.resend.com"),
+        respond: () =>
+          jsonResponse({ message: "bad to: Pat.Doe+x@Example.com (pat.doe+x@example.com)" }, 400),
+      },
+    ]);
+    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch;
+
+    await postIpc(envelope("!mail to:pat.doe+x@example.com subj:hi body:x"));
+
+    const line = errSpy.mock.calls
+      .map((c) => String(c[0]))
+      .find((l) => l.includes('"mail_send_failed"'));
+    expect(line).toBeDefined();
+    expect(line!.toLowerCase()).not.toContain("pat.doe");
+    const entry = JSON.parse(line!) as Record<string, unknown>;
+    expect(entry.to).toBeUndefined();
+    expect(entry.error).toBe("bad to: [address] ([address])");
+    const [, messages] = sendReplyMock.mock.calls[0];
+    expect(messages[0]).toContain("Pat.Doe+x@Example.com");
+  });
 });
 
 describe("P1-17 !mail — replay safety", () => {

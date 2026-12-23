@@ -119,7 +119,8 @@ describe("fetchOutput (#268)", () => {
     expect(r.bytes.byteLength).toBe(4);
     expect(r.model).toBe(env.IMAGE_MODEL);
     const [, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit | undefined];
-    expect(init).toBeUndefined();
+    expect(init).toEqual({ redirect: "manual" });
+    expect(init?.headers).toBeUndefined();
   });
 
   test("Review Focus 3: an array output uses the first URL", async () => {
@@ -145,6 +146,71 @@ describe("fetchOutput (#268)", () => {
     ).rejects.toMatchObject({
       status: 404,
     });
+  });
+});
+
+describe("fetchOutput limits (#405)", () => {
+  const get = (output: string) => fetchOutput({ id: "p7", output }, env, fetchImpl);
+
+  test.each([
+    "http://replicate.delivery/a.webp",
+    "https://evilreplicate.delivery/a.webp",
+    "https://replicate.delivery.evil.com/a.webp",
+    "https://replicate.delivery@evil.com/a.webp",
+    "not a url",
+  ])("refuses %s without fetching", async (url) => {
+    const err = await get(`${url}?sig=SECRET`).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ImageGenError);
+    expect(err).toMatchObject({ predictionId: "p7" });
+    expect((err as Error).message).not.toContain("SECRET");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  test("accepts a subdomain", async () => {
+    fetchImpl.mockResolvedValueOnce(imageResponse(PNG_BYTES));
+    await expect(get("https://pbxt.replicate.delivery/a.webp")).resolves.toBeDefined();
+  });
+
+  test("a redirect is not followed and is an ImageGenError", async () => {
+    fetchImpl.mockResolvedValueOnce(
+      new Response(null, { status: 302, headers: { location: "https://evil.com/x" } }),
+    );
+    await expect(get("https://replicate.delivery/a.webp")).rejects.toMatchObject({
+      status: 302,
+      predictionId: "p7",
+    });
+    expect(fetchImpl.mock.calls).toHaveLength(1);
+    expect((fetchImpl.mock.calls[0] as unknown[])[1]).toEqual({ redirect: "manual" });
+  });
+
+  test("a network error message keeps no query string", async () => {
+    fetchImpl.mockRejectedValueOnce(
+      new Error("cannot load https://replicate.delivery/a?sig=SECRET"),
+    );
+    const err = (await get("https://replicate.delivery/a?sig=SECRET").catch(
+      (e: unknown) => e,
+    )) as Error;
+    expect(err).toBeInstanceOf(ImageGenError);
+    expect(err.message).not.toContain("SECRET");
+  });
+
+  test("a download over 20 MiB stops early and is an ImageGenError", async () => {
+    let pulls = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (++pulls > 40) return c.close();
+        c.enqueue(new Uint8Array(1024 * 1024));
+      },
+    });
+    fetchImpl.mockResolvedValueOnce(new Response(body));
+    // Not `.rejects`: a regression would make vitest print the whole download.
+    const out = await get("https://replicate.delivery/a.webp").then(
+      () => "resolved",
+      (e: unknown) => e,
+    );
+    expect(out).toBeInstanceOf(ImageGenError);
+    expect(out).toMatchObject({ predictionId: "p7" });
+    expect(pulls).toBeLessThan(25);
   });
 });
 

@@ -202,6 +202,24 @@ describe("streamMapShareTrack", () => {
     }
   });
 
+  test("mapshare_fetch_failed logs the status and not the feed URL", async () => {
+    const env = makeTestEnv({
+      MAPSHARE_BASE: "https://share.garmin.com",
+      MAPSHARE_KEY: "made-up-slug",
+    });
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("no", { status: 503 }));
+    await expect(streamMapShareTrack(env, 0, 1, MAX)).rejects.toBeInstanceOf(MapShareError);
+    const line = [...logSpy.mock.calls, ...errSpy.mock.calls]
+      .map((c) => String(c[0]))
+      .find((l) => l.includes('"mapshare_fetch_failed"'));
+    logSpy.mockRestore();
+    errSpy.mockRestore();
+    expect(line).toContain('"status":503');
+    expect(line).not.toContain("made-up-slug");
+  });
+
   test("MAPSHARE_PASSWORD empty: no Authorization header sent", async () => {
     const env = makeTestEnv({ MAPSHARE_PASSWORD: "" });
     const fetchMock = vi

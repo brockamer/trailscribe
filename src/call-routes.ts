@@ -26,7 +26,8 @@ export function registerCallRoutes(app: Hono<{ Bindings: Env }>): void {
     });
   }
   app.on(["GET", "HEAD"], "/call/audio/:key", async (c) => {
-    if (!c.env.TS_CALLS) return c.body(null, 404);
+    // Call keys are idempotency keys (SHA-256 hex); anything else never reaches the DO.
+    if (!c.env.TS_CALLS || !/^[a-f0-9]{64}$/.test(c.req.param("key"))) return c.body(null, 404);
     return c.env.TS_CALLS.get(c.env.TS_CALLS.idFromName("calls-v1")).fetch(
       `https://internal/media?key=${encodeURIComponent(c.req.param("key"))}&token=${encodeURIComponent(c.req.query("token") ?? "")}`,
       {

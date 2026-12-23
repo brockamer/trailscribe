@@ -46,6 +46,10 @@ Not covered by the setting:
 - Device replies, `!where`, and `!share` / `!blast` emails carry exact coordinates in their Maps links. They go to you or to recipients you chose, not to the public site.
 - Posts published before 2026-09-24 carry full six-decimal coordinates. A later redaction commit does not remove them from the repository history.
 
+## Post dates
+
+A post is filed under the local date where it was published (a track post: where and when the track finished): an evening post in the western US goes on that evening's page, not on tomorrow's UTC page. The local time zone comes from the weather lookup, also when a track's Stop arrives too late for the weather itself to be shown. If that lookup fails, the post gets the UTC date. If the clocks change (daylight saving) before a delayed post is published, its time is an hour off, and near midnight so is its day. Posts already published keep their dates and links.
+
 ## Tracking sessions: check the interval first
 
 The Mini 3 Plus lengthens its own tracking interval when it thinks you are standing still, and can stay latched at a long value (seen: 14400 s, 4 h) after you start moving. MapShare then holds only a few breadcrumbs, and the distance in the post covers only the straight lines between them.

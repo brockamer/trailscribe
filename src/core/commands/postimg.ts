@@ -140,6 +140,7 @@ export async function startPostImg(
     lon,
     placeName,
     weather,
+    utcOffsetSeconds: civil?.utcOffsetSeconds,
   };
   const textOnly = () => publishTextOnly(env, idemKey, job, sentAt);
 
@@ -277,6 +278,7 @@ export async function finishPostImg(args: {
         placeName: job.placeName,
         weather: job.weather,
         words: job.caption,
+        utcOffsetSeconds: job.utcOffsetSeconds,
         env,
         image: {
           bytes: paid.bytes,
@@ -319,6 +321,7 @@ async function publishTextOnly(
         placeName: job.placeName,
         weather: job.weather,
         words: job.caption,
+        utcOffsetSeconds: job.utcOffsetSeconds,
         env,
       }),
     );

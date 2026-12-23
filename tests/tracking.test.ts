@@ -953,6 +953,54 @@ describe("handleStopTrack — end to end", () => {
     expect(vi.mocked(sendReply).mock.calls[0][1][0]).toContain(", 8h0m");
   });
 
+  test("the weather call's UTC offset reaches the track publish (#345)", async () => {
+    const env = makeTestEnv();
+    const imei = "300052030374220";
+    await seedSessionStart(env, imei, Date.parse("2026-09-12T12:01:00Z"));
+    const ping = (iso: string, lat: number, velocityKmh: number) => ({
+      t: Date.parse(iso),
+      lat,
+      lon: -118.0,
+      alt: 10,
+      velocityKmh,
+      courseDeg: 0,
+      validFix: true,
+    });
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(
+      streamPings([
+        ping("2026-09-12T12:01:00Z", 34.011111, 4),
+        ping("2026-09-12T12:03:00Z", 34.055555, 4),
+        ping("2026-09-12T12:05:00Z", 34.099999, 4),
+      ]),
+    );
+    vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({
+      text: "Fog, 15°C",
+      civil: { utcOffsetSeconds: -25200 },
+    });
+    vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
+      title: "Fog",
+      haiku: "a\nb\nc",
+      body: "B",
+      usage: { prompt_tokens: 100, completion_tokens: 50 },
+    });
+    const publishSpy = vi.spyOn(publishMod, "publishTrackPost").mockResolvedValue({
+      url: "https://example.test/fog",
+      path: "_posts/fog.md",
+      sha: "abc",
+    });
+
+    await handleStopTrack(
+      { imei, messageCode: 12, timeStamp: Date.parse("2026-09-12T12:05:00Z") },
+      env,
+      "idem-offset",
+    );
+
+    expect(publishSpy.mock.calls[0][0].utcOffsetSeconds).toBe(-25200);
+    // This Stop is long past its finish, so the reading's text is dropped (#393).
+    expect(publishSpy.mock.calls[0][0].weather).toBeUndefined();
+  });
+
   test("handleStopTrack passes its watch to generateTrackNarrative", async () => {
     const env = makeTestEnv();
     const imei = "300052030374220";
@@ -2066,6 +2114,20 @@ describe("handleStopTrack — where the weather and the clock come from (#393)",
     expect(md).not.toMatch(/^weather:/m);
     expect(prompt).not.toContain("Weather");
     expect(prompt).toContain("Finished: 9:21 am");
+    // The old reading's UTC offset still dates the post by the local day (#345).
+    expect(md).toMatch(/^date: 2026-05-02 09:21:\d\d$/m);
+    expect(md).toMatch(/^date_utc: 2026-05-02T16:21:\d\d\.000Z$/m);
+  });
+
+  test("the post is dated by the finish's offset, not the start's (#345)", async () => {
+    const { md } = await run(MOVING, { offsets: [PDT + 3600, PDT] });
+    expect(md).toMatch(/^date: 2026-05-02 09:21:\d\d$/m);
+  });
+
+  test("no offset at the finish: the post is dated by UTC (#345)", async () => {
+    const { md } = await run(MOVING, { offsets: [PDT, undefined] });
+    expect(md).toMatch(/^date: 2026-05-02T16:21:\d\d\.000Z$/m);
+    expect(md).not.toMatch(/^date_utc:/m);
   });
 
   test("the writer is told what the track shows the outing was", async () => {
@@ -2152,6 +2214,8 @@ describe("handleStopTrack — where the weather and the clock come from (#393)",
   test("start and finish in one weather cell share a single lookup", async () => {
     const { prompt, weather } = await run(STILL);
     expect(weather).toHaveBeenCalledTimes(1);
+    // These fixes also share one place-name cell, so one lookup serves both.
+    expect(geocodeMod.reverseGeocode).toHaveBeenCalledTimes(1);
     expect(prompt).toContain("There from: Saturday, May 2, 8:51 am (morning)");
     expect(prompt).toContain("There until: 9:21 am");
   });

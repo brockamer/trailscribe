@@ -54,6 +54,13 @@ describe("job record (#268)", () => {
     expect(await readJob(env, KEY)).toEqual(JOB);
   });
 
+  test("utcOffsetSeconds round-trips; a non-number reads as undefined (#345)", async () => {
+    await writeJob(env, KEY, { ...JOB, utcOffsetSeconds: -25200 });
+    expect((await readJob(env, KEY))?.utcOffsetSeconds).toBe(-25200);
+    await env.TS_IDEMPOTENCY.put(`job:${KEY}`, JSON.stringify({ ...JOB, utcOffsetSeconds: "-7" }));
+    expect((await readJob(env, KEY))?.utcOffsetSeconds).toBeUndefined();
+  });
+
   test("sentAt round-trips, a missing sentAt reads valid, a non-number reads as undefined (#300)", async () => {
     await writeJob(env, KEY, { ...JOB, sentAt: 1700000000000 });
     expect((await readJob(env, KEY))?.sentAt).toBe(1700000000000);

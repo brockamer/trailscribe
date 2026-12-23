@@ -36,6 +36,8 @@ export interface PostImgJob {
   lon?: number;
   placeName?: string;
   weather?: string;
+  /** Civil UTC offset from the start request's weather call, so the callback dates the post by the local day (#345). Absent on older records: UTC. */
+  utcOffsetSeconds?: number;
 }
 
 /** Union of job kinds; `!postvid` (#246) adds a member. */
@@ -82,7 +84,11 @@ export async function readJob(env: Env, idemKey: string): Promise<Job | undefine
       typeof p.narrative?.title === "string" &&
       typeof p.narrative?.body === "string"
     ) {
-      return { ...(p as PostImgJob), sentAt: typeof p.sentAt === "number" ? p.sentAt : undefined };
+      return {
+        ...(p as PostImgJob),
+        sentAt: typeof p.sentAt === "number" ? p.sentAt : undefined,
+        utcOffsetSeconds: typeof p.utcOffsetSeconds === "number" ? p.utcOffsetSeconds : undefined,
+      };
     }
   } catch {
     // fall through

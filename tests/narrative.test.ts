@@ -6,6 +6,7 @@ import {
   NarrativeError,
   type TrackNarrativeInput,
 } from "../src/core/narrative.js";
+import { computeMetrics } from "../src/core/track-metrics.js";
 import type { Env } from "../src/env.js";
 import { makeTestEnv } from "./helpers/env.js";
 
@@ -308,6 +309,7 @@ describe("generateTrackNarrative — imperial units in LLM input (#195)", () => 
         startedAt: Date.parse("2026-05-02T15:51:30Z"),
         closedAt: Date.parse("2026-05-02T16:24:30Z"),
         durationSeconds: 1980,
+        movingSeconds: 1980,
         distanceKm: 8.1,
         pace: { avgKmh: 16, p50Kmh: 15, p95Kmh: 20 },
         elevation: { gainM: 100, lossM: 80, minM: 0, maxM: 100 },
@@ -346,6 +348,7 @@ describe("generateTrackNarrative — under-sampled tracks (#230)", () => {
     startedAt: Date.parse("2026-09-12T12:01:00Z"),
     closedAt: Date.parse("2026-09-12T12:16:00Z"),
     durationSeconds: 900,
+    movingSeconds: 900,
     distanceKm: 0.0566,
     pace: { avgKmh: 2, p50Kmh: 3, p95Kmh: 3 },
     elevation: { gainM: 0, lossM: 0, minM: 10, maxM: 10 },
@@ -401,6 +404,7 @@ describe("no post hints that a place is home (#404)", () => {
     startedAt: Date.parse("2026-09-12T12:01:00Z"),
     closedAt: Date.parse("2026-09-12T12:16:00Z"),
     durationSeconds: 900,
+    movingSeconds: 900,
     distanceKm: 1.5,
     pace: { avgKmh: 6, p50Kmh: 6, p95Kmh: 7 },
     elevation: { gainM: 0, lossM: 0, minM: 10, maxM: 10 },
@@ -546,6 +550,7 @@ describe("reasoning-model token caps (#263)", () => {
     startedAt: Date.parse("2026-05-02T15:51:30Z"),
     closedAt: Date.parse("2026-05-02T16:24:30Z"),
     durationSeconds: 1980,
+    movingSeconds: 1980,
     distanceKm: 3,
     pace: { avgKmh: 4.5, p50Kmh: 4.2, p95Kmh: 12 },
     elevation: { gainM: 33, lossM: 33, minM: 0, maxM: 35 },
@@ -657,6 +662,7 @@ const OUTING_METRICS = {
   startedAt: Date.parse("2026-10-11T16:06:00Z"),
   closedAt: Date.parse("2026-10-11T18:21:00Z"),
   durationSeconds: 8100,
+  movingSeconds: 8100,
   distanceKm: 12,
   pace: { avgKmh: 5, p50Kmh: 4, p95Kmh: 12 },
   elevation: { gainM: 378, lossM: 10, minM: 0, maxM: 378 },
@@ -865,6 +871,55 @@ describe("generateTrackNarrative — facts and words (#393)", () => {
   });
 });
 
+/** The same outing with 8 h more on the clock, spent parked. */
+const PARKED_METRICS = { ...OUTING_METRICS, durationSeconds: 8100 + 8 * 3600 };
+
+describe("generateTrackNarrative — parked time (#344)", () => {
+  test("one more fact line under Time out, and nothing else in the facts changes", async () => {
+    const plain = await outing();
+    const parked = await outing({ metrics: PARKED_METRICS });
+    expect(parked.user).toBe(
+      plain.user.replace(
+        "Time out: about 2 hours 15 minutes\n",
+        "Time out: about 2 hours 15 minutes\nNot counted in Time out: about 8 hours stopped, all stops together.\n",
+      ),
+    );
+    expect(parked.user).not.toBe(plain.user);
+  });
+
+  test("the writer is not told that Time out includes stops when it does not", async () => {
+    const plain = await outing();
+    const parked = await outing({ metrics: PARKED_METRICS });
+    const whole = "Time out runs from start to finish, stops included.";
+    expect(plain.sys).toContain(`- ${whole} Never call it time spent driving, running or walking.`);
+    expect(parked.sys).toBe(
+      plain.sys.replace(
+        whole,
+        "Time out does not count the stopped time FACTS gives; the start and finish times do.",
+      ),
+    );
+    expect(parked.sys).not.toBe(plain.sys);
+  });
+
+  test("an outing that stayed in one place keeps the whole time there", async () => {
+    const pings = [0, 8 * 3600].map((sec) => ({
+      t: Date.parse("2026-10-11T16:06:00Z") + sec * 1000,
+      lat: 34,
+      lon: -118,
+      alt: 0,
+      velocityKmh: 0,
+      courseDeg: 0,
+      validFix: true,
+    }));
+    const metrics = computeMetrics(pings);
+    expect(metrics.movingSeconds).toBe(0);
+    const { user, sys } = await outing({ metrics, activity: [] });
+    expect(user).toContain("\nTime there: about 8 hours");
+    expect(user).not.toContain("Not counted");
+    expect(sys).toContain("Time out runs from start to finish, stops included.");
+  });
+});
+
 describe("writer prompts carry no telemetry vocabulary (#393)", () => {
   const BANNED = [
     "operator",
@@ -898,6 +953,7 @@ describe("writer prompts carry no telemetry vocabulary (#393)", () => {
       ),
       await sentPrompts(() => generateNarrative({ env })),
       await outing({ notes: NOTES, posts: POSTS, sampling: sparse }),
+      await outing({ metrics: PARKED_METRICS }),
     ];
     for (const activityHint of ["walk", "hike", "run", "bike", "drive", "mixed", "stationary"]) {
       for (const routeShape of ["point-to-point", "out-and-back", "loop", "stationary"]) {

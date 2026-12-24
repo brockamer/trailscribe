@@ -132,6 +132,7 @@ async function renderAllThree(
       startedAt: Date.parse("2026-05-02T15:51:30Z"),
       closedAt: Date.parse("2026-05-02T16:24:30Z"),
       durationSeconds: 1980,
+      movingSeconds: 1980,
       distanceKm: 2.5,
       pace: { avgKmh: 5, p50Kmh: 4, p95Kmh: 12 },
       elevation: { gainM: 35, lossM: 35, minM: 0, maxM: 35 },

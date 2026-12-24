@@ -210,3 +210,21 @@ describe("outingParts (#393)", () => {
     expect(outingParts([])).toEqual([]);
   });
 });
+
+describe("a part's own time leaves out parked gaps (#344)", () => {
+  // 20 minutes in one spot, under the half hour that ends a stretch on foot.
+  const sat: Leg[] = [parked(2), parked(20)];
+
+  test("inside time on foot", () => {
+    const [walk] = outingParts(track([...go(10, 5), ...sat, ...go(10, 5)]));
+    expect(walk.kind).toBe("on foot");
+    expect(walk.seconds).toBe(42 * 60);
+  });
+
+  test("inside a short piece that joins the time on foot beside it", () => {
+    const parts = outingParts(track([...go(15, 5), parked(40), ...go(3, 5), ...sat, ...go(1, 5)]));
+    expect(parts.map((p) => p.kind)).toEqual(["on foot"]);
+    // 30 minutes walked first, then 10 more once the 18 parked minutes are out.
+    expect(parts[0].seconds).toBe(40 * 60);
+  });
+});

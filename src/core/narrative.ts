@@ -15,6 +15,7 @@ import {
 import { withoutDoors } from "./home-hint.js";
 import {
   outingSeconds,
+  stayedPut,
   type RouteShape,
   type SamplingAssessment,
   type TrackMetrics,
@@ -142,6 +143,11 @@ const POST_NO_WORDS = [
   '- "body": at most 300 characters.',
 ].join("\n");
 
+/** True of a whole outing's time; replaced when parked time is left out of it (#344). */
+const TIME_OUT_WHOLE = "Time out runs from start to finish, stops included.";
+const TIME_OUT_LESS_PARKED =
+  "Time out does not count the stopped time FACTS gives; the start and finish times do.";
+
 const OUTING = [
   "This entry covers the time from setting out to finishing, told in the order it happened.",
   "- Length follows the day. A drive, run or walk of an hour or less gets one paragraph of two to four sentences. So does a longer one with little to tell. A big day, or one with YOUR WORDS, gets up to three short paragraphs.",
@@ -149,7 +155,7 @@ const OUTING = [
   "- YOUR WORDS decide the activity when they say what you were doing, also where the Activity says something else or is not known: write what they say. Only when the facts make that impossible, such as a walk of hundreds of miles, name no activity at all.",
   '- "on foot" may be called a walk, not a hike or a run. When YOUR WORDS do not settle an Activity that is not known, or not on foot, say only that you were out or covered ground. Do not name one, hint at one, or say that it is not known. Pass over a stretch not known.',
   '- "ending back at the start" is all that is known about the route: do not call it a loop, a circuit or an out-and-back. Without it, do not say you got back, came home or returned.',
-  "- Time out runs from start to finish, stops included. Never call it time spent driving, running or walking.",
+  `- ${TIME_OUT_WHOLE} Never call it time spent driving, running or walking.`,
   "- Work each of YOUR WORDS in where it belongs in the day. Do not list them.",
   "- If FACTS says the distance is not known, leave distance out and do not mention that it is missing. A stretch you know nothing about says nothing about what you did: say you stopped, rested or waited only when YOUR WORDS do.",
   "- If FACTS says you stayed in one place, write two or three sentences about the place, the weather and how long. That is the whole entry.",
@@ -392,10 +398,14 @@ const TrackContentSchema = z.object({
  * publish layer can treat both alike.
  */
 export async function generateTrackNarrative(input: TrackNarrativeInput): Promise<NarrativeOutput> {
+  const outing =
+    parkedSeconds(input.metrics) > 0
+      ? OUTING.replace(TIME_OUT_WHOLE, TIME_OUT_LESS_PARKED)
+      : OUTING;
   const { data: raw, usage } = await runNarrativeCall({
     env: input.env,
     model: input.env.LLM_MODEL || DEFAULT_MODEL,
-    systemPrompt: `${JOURNAL_VOICE}\n\n${OUTING}`,
+    systemPrompt: `${JOURNAL_VOICE}\n\n${outing}`,
     userPrompt: buildTrackPrompt(input),
     responseSchema: TRACK_NARRATIVE_SCHEMA,
     zodSchema: TrackContentSchema,
@@ -464,9 +474,14 @@ const SHAPE_WORDS: Record<RouteShape, string | undefined> = {
   stationary: undefined,
 };
 
+/** Seconds of the span that the outing's stated time leaves out (#344). */
+function parkedSeconds(m: TrackMetrics): number {
+  return m.durationSeconds - outingSeconds(m);
+}
+
 function buildTrackPrompt(input: TrackNarrativeInput): string {
   const m = input.metrics;
-  const stayed = m.routeShape === "stationary" || m.activityHint === "stationary";
+  const stayed = stayedPut(m);
   const parts = input.activity ?? [];
   // One part speaks for the outing's totals only when it covers nearly all of the way.
   const only = parts.length === 1 ? parts[0] : undefined;
@@ -500,6 +515,9 @@ function buildTrackPrompt(input: TrackNarrativeInput): string {
     lines.push(`${label}: ${momentWords(end, end.dayKey !== start?.dayKey)}`);
   }
   lines.push(`${stayed ? "Time there" : "Time out"}: ${spokenDuration(outingSeconds(m))}`);
+  const parked = parkedSeconds(m);
+  if (parked > 0)
+    lines.push(`Not counted in Time out: ${spokenDuration(parked)} stopped, all stops together.`);
 
   if (!stayed) {
     if (input.sampling?.undersampled) {

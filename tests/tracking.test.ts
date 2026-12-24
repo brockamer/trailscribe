@@ -326,6 +326,7 @@ describe("generateTrackNarrative", () => {
       startedAt: Date.parse("2026-05-02T15:51:30Z"),
       closedAt: Date.parse("2026-05-02T16:24:30Z"),
       durationSeconds: 1980,
+      movingSeconds: 1980,
       distanceKm: 2.5,
       pace: { avgKmh: 5, p50Kmh: 4, p95Kmh: 12 },
       elevation: { gainM: 35, lossM: 35, minM: 0, maxM: 35 },
@@ -466,6 +467,7 @@ describe("publishTrackPost", () => {
         startedAt: Date.parse("2026-05-02T15:51:30Z"),
         closedAt: Date.parse("2026-05-02T16:24:30Z"),
         durationSeconds: 1980,
+        movingSeconds: 1500,
         distanceKm: 2.5,
         pace: { avgKmh: 5, p50Kmh: 4, p95Kmh: 12 },
         elevation: { gainM: 35, lossM: 35, minM: 0, maxM: 35 },
@@ -486,6 +488,9 @@ describe("publishTrackPost", () => {
     const body = JSON.parse((putCall[1]?.body ?? "{}") as string);
     const decoded = atob(body.content);
     expect(decoded).toContain("type: track");
+    // Wall-clock span and moving time both recorded (#344).
+    expect(decoded).toContain("duration_seconds: 1980\n");
+    expect(decoded).toContain("moving_seconds: 1500\n");
     // 2.5 km → 1.55 mi (kmToMi(2.5) = 1.5534...); 35 m → 115 ft (mToFt(35) = 114.83...).
     // See #195 — frontmatter renamed to imperial.
     expect(decoded).toContain("distance_mi: 1.55");
@@ -506,6 +511,7 @@ describe("publishTrackPost — published location (#223)", () => {
     startedAt: Date.parse("2026-05-02T15:51:30Z"),
     closedAt: Date.parse("2026-05-02T16:24:30Z"),
     durationSeconds: 1980,
+    movingSeconds: 1980,
     distanceKm: 2.5,
     pace: { avgKmh: 5, p50Kmh: 4, p95Kmh: 12 },
     elevation: { gainM: 35, lossM: 35, minM: 0, maxM: 35 },
@@ -518,6 +524,7 @@ describe("publishTrackPost — published location (#223)", () => {
     ...MOVING_METRICS,
     pingCount: 4,
     durationSeconds: 15465,
+    movingSeconds: 15465,
     closedAt: MOVING_METRICS.startedAt + 15465 * 1000,
     distanceKm: 0.019,
     routeShape: "stationary",
@@ -581,8 +588,20 @@ describe("publishTrackPost — published location (#223)", () => {
     );
   });
 
+  test("figures line: parked time is left out, except where the outing never left (#344)", async () => {
+    const parked = { ...MOVING_METRICS, durationSeconds: 1980 + 8 * 3600, movingSeconds: 1980 };
+    expect(await publishedMarkdown(parked, "3")).toContain("<small>1.6 mi · 33 min");
+    const stayed = { ...STATIONARY_METRICS, durationSeconds: 8 * 3600, movingSeconds: 0 };
+    expect(await publishedMarkdown(stayed, "3")).toContain("<small>8 h</small>");
+  });
+
   test("figures line: moving, rough and stationary shapes (#393)", async () => {
-    const moving = { ...MOVING_METRICS, durationSeconds: 8100, distanceKm: 11.91 };
+    const moving = {
+      ...MOVING_METRICS,
+      durationSeconds: 8100,
+      movingSeconds: 8100,
+      distanceKm: 11.91,
+    };
     moving.elevation = { gainM: 378, lossM: 0, minM: 0, maxM: 378 };
     expect(await publishedMarkdown(moving, "3")).toContain(
       "\nB\n\n<small>7.4 mi · 2 h 15 min · 1,240 ft up</small>",
@@ -848,6 +867,90 @@ describe("handleStopTrack — end to end", () => {
     const reply = vi.mocked(sendReply).mock.calls[0][1][0];
     expect(reply).toContain("Track posted: 0.0+mi (sparse fixes, interval 4h)");
     expect(reply.length).toBeLessThanOrEqual(160);
+  });
+
+  test("parked tail: SMS and narrative get the drive's moving time, not the parked span (#344)", async () => {
+    const env = makeTestEnv();
+    const imei = "300052030374220";
+    await seedSessionStart(env, imei, Date.parse("2026-05-02T15:51:30Z"));
+    // The recorded PCH drive, then the device left tracking in the parked car for 8 h.
+    const drive = mapshareMod.parsePings(FIXTURE_KML_E2E);
+    const last = drive[drive.length - 1];
+    const at = (h: number) => ({ ...last, t: last.t + h * 3600 * 1000, velocityKmh: 0 });
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(
+      streamPings([...drive, at(4), at(8)]),
+    );
+    vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 20°C" });
+    const narrativeSpy = vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
+      title: "PCH",
+      haiku: "a\nb\nc",
+      body: "B",
+      usage: { prompt_tokens: 100, completion_tokens: 50 },
+    });
+    const publishSpy = vi.spyOn(publishMod, "publishTrackPost").mockResolvedValue({
+      url: "https://example.test/pch",
+      path: "_posts/pch.md",
+      sha: "abc",
+    });
+
+    await handleStopTrack(
+      { imei, messageCode: 12, timeStamp: Date.parse("2026-05-03T00:24:30Z") },
+      env,
+      "idem-parked-tail",
+    );
+
+    const m = narrativeSpy.mock.calls[0][0].metrics;
+    expect(m.durationSeconds).toBe(1980 + 8 * 3600);
+    expect(m.movingSeconds).toBe(1980);
+    const reply = vi.mocked(sendReply).mock.calls[0][1][0];
+    expect(reply.split("\n")[0]).toMatch(/^Track posted: .*, 33min$/);
+    expect(reply).not.toContain("8h");
+    // Parked hours must not make the drive look under-sampled (#344).
+    expect(reply).not.toContain("+");
+    expect(reply).not.toContain("(sparse fixes");
+    expect(narrativeSpy.mock.calls[0][0].sampling?.undersampled).toBe(false);
+    expect(publishSpy.mock.calls[0][0].sampling?.undersampled).toBe(false);
+  });
+
+  test("parked all along: still posted, not refused as too brief (#344)", async () => {
+    const env = makeTestEnv();
+    const imei = "300052030374220";
+    const start = Date.parse("2026-05-02T15:51:30Z");
+    await seedSessionStart(env, imei, start);
+    // No moving time at all: the reply gives the whole time, as the post does. The tiny-trip gate goes by the whole span.
+    const pings = [0, 8 * 3600].map((sec) => ({
+      t: start + sec * 1000,
+      lat: 34,
+      lon: -118,
+      alt: 0,
+      velocityKmh: 0,
+      courseDeg: 0,
+      validFix: true,
+    }));
+    vi.spyOn(mapshareMod, "streamMapShareTrack").mockImplementation(streamPings(pings));
+    vi.spyOn(geocodeMod, "reverseGeocode").mockResolvedValue("Avalon, CA");
+    vi.spyOn(weatherMod, "currentWeatherDetail").mockResolvedValue({ text: "Sunny, 20°C" });
+    vi.spyOn(narrativeMod, "generateTrackNarrative").mockResolvedValue({
+      title: "Parked",
+      haiku: "a\nb\nc",
+      body: "B",
+      usage: { prompt_tokens: 100, completion_tokens: 50 },
+    });
+    const publishSpy = vi.spyOn(publishMod, "publishTrackPost").mockResolvedValue({
+      url: "https://example.test/parked",
+      path: "_posts/parked.md",
+      sha: "abc",
+    });
+
+    await handleStopTrack(
+      { imei, messageCode: 12, timeStamp: start + 8 * 3600 * 1000 },
+      env,
+      "idem-parked-all",
+    );
+
+    expect(publishSpy).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(sendReply).mock.calls[0][1][0]).toContain(", 8h0m");
   });
 
   test("handleStopTrack passes its watch to generateTrackNarrative", async () => {

@@ -27,7 +27,12 @@ import {
   type PingTuple,
   type TooLongTrack,
 } from "../adapters/location/mapshare.js";
-import { computeMetrics, samplingAssessment, STATIONARY_KM } from "./track-metrics.js";
+import {
+  computeMetrics,
+  outingSeconds,
+  samplingAssessment,
+  STATIONARY_KM,
+} from "./track-metrics.js";
 import { generateTrackNarrative } from "./narrative.js";
 import { publishTrackPost } from "../adapters/publish/github-pages.js";
 import { sendReply } from "../adapters/outbound/garmin-ipc-inbound.js";
@@ -1531,7 +1536,8 @@ function formatTrackReply(
     ? ` (sparse fixes${interval ? `, interval ${formatInterval(interval.intervalSec)}` : ""})`
     : "";
   const gainFt = Math.round(mToFt(metrics.elevation.gainM));
-  const minutes = Math.round(metrics.durationSeconds / 60);
+  // Without parked time (#344), and the same time the post shows.
+  const minutes = Math.round(outingSeconds(metrics) / 60);
   const duration = minutes >= 60 ? `${Math.floor(minutes / 60)}h${minutes % 60}m` : `${minutes}min`;
   return `Track posted: ${mi}mi${note}, ${gainFt}ft gain, ${duration}`;
 }

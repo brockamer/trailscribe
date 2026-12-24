@@ -9,6 +9,8 @@ import {
   routeShape,
   activityHint,
   computeMetrics,
+  flewPartWay,
+  topKmh,
   isStationary,
   isAtRest,
   STATIONARY_KM,
@@ -17,6 +19,9 @@ import {
   samplingAssessment,
   UNDERSAMPLED_SPEED_RATIO,
   UNDERSAMPLED_MIN_GAP_S,
+  movingSeconds,
+  outingSeconds,
+  PARKED_GAP_S,
 } from "../src/core/track-metrics.js";
 import { parsePings } from "../src/adapters/location/mapshare.js";
 import type { KmlPing } from "../src/adapters/location/mapshare.js";
@@ -385,7 +390,17 @@ describe("stationary classification (#222)", () => {
   });
 
   test("the parked session is not flagged as under-sampled", () => {
-    const a = samplingAssessment(PARKED_PINGS, computeMetrics(PARKED_PINGS));
+    // Every gap is parked (#344), so there is no moving time to imply distance.
+    const m = computeMetrics(PARKED_PINGS);
+    expect(m.movingSeconds).toBe(0);
+    const a = samplingAssessment(PARKED_PINGS, m);
+    expect(a.undersampled).toBe(false);
+  });
+
+  test("at rest is enough on its own: gaps under the parked floor are still not flagged", () => {
+    // The same fixes 14 min apart: no gap is parked, ratio and gap both clear their bars.
+    const pings = PARKED_PINGS.map((p, i) => ({ ...p, t: i * 840 * 1000 }));
+    const a = samplingAssessment(pings, computeMetrics(pings));
     expect(a.speedRatio).toBeGreaterThan(UNDERSAMPLED_SPEED_RATIO);
     expect(a.maxGapSeconds).toBeGreaterThan(UNDERSAMPLED_MIN_GAP_S);
     expect(a.undersampled).toBe(false);
@@ -400,5 +415,113 @@ describe("activityHint minimum moving pings (#222)", () => {
 
   test("MIN_MOVING_PINGS moving pings name a band", () => {
     expect(activityHint(spreadPings([0, 7, 7, 0, 0, 0]))).toBe("hike");
+  });
+});
+
+/** The recorded drive, then two made-up fixes at rest where it ended, 4 h and 8 h later. */
+function driveWithParkedTail(): KmlPing[] {
+  const drive = parsePings(FIXTURE_KML);
+  const last = drive[drive.length - 1];
+  const at = (h: number) => ({ ...last, t: last.t + h * 3600 * 1000, velocityKmh: 0 });
+  return [...drive, at(4), at(8)];
+}
+
+/** A fix at `sec` seconds, `northKm` km north of a fixed origin, reporting `kmh`. */
+function fix(sec: number, northKm: number, kmh: number): KmlPing {
+  return {
+    t: sec * 1000,
+    lat: 34.0 + northKm / 111.195,
+    lon: -118.0,
+    alt: 0,
+    velocityKmh: kmh,
+    courseDeg: 0,
+    validFix: true,
+  };
+}
+
+describe("movingSeconds (#344)", () => {
+  test("a recorded drive with a parked tail reports only the drive as moving time", () => {
+    const drive = computeMetrics(parsePings(FIXTURE_KML));
+    const parked = computeMetrics(driveWithParkedTail());
+    expect(parked.pingCount).toBe(drive.pingCount + 2);
+    expect(parked.durationSeconds).toBe(drive.durationSeconds + 8 * 3600);
+    expect(parked.movingSeconds).toBe(drive.durationSeconds);
+    expect(parked.distanceKm).toBeCloseTo(drive.distanceKm, 6);
+  });
+
+  test("a drive with no parked gap has moving time equal to its duration", () => {
+    const m = computeMetrics(parsePings(FIXTURE_KML));
+    expect(m.movingSeconds).toBe(m.durationSeconds);
+  });
+
+  test("a parked head is excluded too", () => {
+    const pings = [fix(0, 0, 0), fix(4 * 3600, 0.01, 0), fix(4 * 3600 + 600, 3, 20)];
+    expect(movingSeconds(pings)).toBe(600);
+  });
+
+  test("a parked gap that ends on the moving fix of the drive-off is excluded", () => {
+    expect(movingSeconds([fix(0, 0, 0), fix(2 * 3600, 0.3, 40)])).toBe(0);
+  });
+
+  test("a parked gap that starts on a fix still rolling in is excluded", () => {
+    expect(movingSeconds([fix(0, 0, 3), fix(3600, 0.05, 0)])).toBe(0);
+  });
+
+  test("a short stop under the parked-gap floor still counts", () => {
+    const gap = PARKED_GAP_S - 60;
+    expect(movingSeconds([fix(0, 0, 0), fix(gap, 0, 0)])).toBe(gap);
+  });
+
+  test("a long gap that covers ground counts, as thinned or sparse fixes do", () => {
+    // Ends at rest: the drive arrived between fixes, so only the distance says it moved.
+    expect(movingSeconds([fix(0, 0, 5), fix(3600, 4, 0)])).toBe(3600);
+  });
+
+  test("a long gap moving at both ends counts, as an unrecorded loop does", () => {
+    expect(movingSeconds([fix(0, 0, 5), fix(3600, 0.1, 5)])).toBe(3600);
+  });
+
+  test("a parked gap does not make the track look under-sampled", () => {
+    // A sparse drive with 6 min gaps, then 4 h parked: the largest gap reported is the drive's.
+    const pings = [fix(0, 0, 30), fix(360, 3, 30), fix(720, 6, 0), fix(720 + 4 * 3600, 6.01, 0)];
+    const s = samplingAssessment(pings, computeMetrics(pings));
+    expect(s.maxGapSeconds).toBe(360);
+  });
+
+  test("fewer than two fixes have no moving time", () => {
+    expect(movingSeconds([])).toBe(0);
+    expect(movingSeconds([fix(0, 0, 0)])).toBe(0);
+  });
+});
+
+describe("figures that follow moving time (#344)", () => {
+  test("a night parked does not dilute the speed of a flight with no fixes", () => {
+    const flight = {
+      pace: { avgKmh: 0, p50Kmh: 0, p95Kmh: 0 },
+      distanceKm: 600,
+      movingSeconds: 2 * 3600,
+      durationSeconds: 14 * 3600,
+    };
+    expect(topKmh(flight)).toBe(300);
+    expect(flewPartWay(flight)).toBe(true);
+    expect(topKmh({ ...flight, movingSeconds: 0 })).toBe(0);
+  });
+
+  test("seconds of moving time after a parked gap do not read as flying speed", () => {
+    // The gap's 0.3 km over the 4 s that are left would be 270 km/h.
+    const pings = [fix(0, 0, 0), fix(4 * 3600, 0.3, 5), fix(4 * 3600 + 4, 0.3, 5)];
+    expect(flewPartWay(computeMetrics(pings))).toBe(false);
+  });
+
+  // A short loop with the device on its long stationary interval: nearly all of it is one gap.
+  test.each([0, 10])("with %i s of moving time the whole span counts", (tail) => {
+    const pings = [fix(0, 0, 0), fix(1200, 0.05, 5), fix(1200 + tail, 0.06, 6)];
+    const m = computeMetrics(pings);
+    expect(m.movingSeconds).toBe(tail);
+    expect(outingSeconds(m)).toBe(1200 + tail);
+    // The device's speeds imply ground that no fix recorded, so the distance is a floor (#230).
+    const s = samplingAssessment(pings, m);
+    expect(s.undersampled).toBe(true);
+    expect(s.maxGapSeconds).toBe(1200);
   });
 });

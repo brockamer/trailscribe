@@ -221,11 +221,69 @@ export function activityHint(pings: KmlPing[]): ActivityHint {
   return "mixed";
 }
 
+/**
+ * Shortest gap between consecutive fixes that can count as parked time (#344).
+ * The device's own intervals while moving stay well below it; its stationary
+ * saver stretches the interval to hours (14400 s seen on the Mini 3 Plus).
+ */
+export const PARKED_GAP_S = 900;
+
+/**
+ * Straight-line distance between the two fixes of a gap below which that gap
+ * can count as parked time (#344).
+ */
+export const PARKED_GAP_KM = 0.5;
+
+/**
+ * Moving time below which the track does not show how long the movement took
+ * (#344): parked gaps left next to nothing, so the whole span is used instead.
+ */
+export const MIN_MOVING_S = 60;
+
+/**
+ * Time spent moving: the sum of the gaps between consecutive fixes, without the
+ * gaps where the device sat parked (#344).
+ *
+ * See {@link isParkedGap} for which gaps are parked.
+ */
+export function movingSeconds(pings: KmlPing[]): number {
+  let ms = 0;
+  for (let i = 1; i < pings.length; i++) {
+    if (!isParkedGap(pings[i - 1], pings[i])) ms += pings[i].t - pings[i - 1].t;
+  }
+  return Math.round(ms / 1000);
+}
+
+/**
+ * True when the device sat parked between two consecutive fixes (#344): the gap
+ * lasts at least {@link PARKED_GAP_S}, the fixes are less than
+ * {@link PARKED_GAP_KM} apart, and at least one of them reports less than
+ * {@link MOVING_KMH}.
+ *
+ * Either end at rest is enough: a stop often ends on the fix sent as the car
+ * moves off, already at speed. Accepted cost: on a sparse interval, a loop or a
+ * slow climb that has one end at rest and ends within 0.5 km of where it began
+ * counts as parked. Parked fixes closer together than the floor, and a gap
+ * moving at both ends, still count as moving. Thinned fixes
+ * (#361) are about 2 min apart at the 16 MiB ceiling, so they never reach the
+ * gap floor.
+ */
+export function isParkedGap(a: KmlPing, b: KmlPing): boolean {
+  return (
+    b.t - a.t >= PARKED_GAP_S * 1000 &&
+    haversineKm(a.lat, a.lon, b.lat, b.lon) < PARKED_GAP_KM &&
+    (a.velocityKmh < MOVING_KMH || b.velocityKmh < MOVING_KMH)
+  );
+}
+
 export interface TrackMetrics {
   pingCount: number;
   startedAt: number;
   closedAt: number;
+  /** Wall-clock span from the first fix to the last, parked time included. */
   durationSeconds: number;
+  /** {@link durationSeconds} without parked gaps (#344); the time a post shows. */
+  movingSeconds: number;
   distanceKm: number;
   pace: PaceStats;
   elevation: ElevationProfile;
@@ -241,20 +299,33 @@ export function flewPartWay(m: SpeedFacts): boolean {
   return topKmh(m) > AIRBORNE_KMH;
 }
 
-type SpeedFacts = Pick<TrackMetrics, "pace" | "distanceKm" | "durationSeconds">;
+type SpeedFacts = Pick<TrackMetrics, "pace" | "distanceKm" | "movingSeconds">;
 
 /**
  * The fastest the outing is known to have gone: the 95th-percentile fix speed,
- * or distance over time when that is higher because the fast part has no fixes.
+ * or distance over moving time when that is higher because the fast part has no
+ * fixes. Moving time, so a night parked cannot dilute a flight (#344).
  */
 export function topKmh(m: SpeedFacts): number {
-  const overall = m.durationSeconds > 0 ? (m.distanceKm * 3600) / m.durationSeconds : 0;
+  const overall = m.movingSeconds >= MIN_MOVING_S ? (m.distanceKm * 3600) / m.movingSeconds : 0;
   return Math.max(m.pace.p95Kmh, overall);
 }
 
-/** The outing's seconds as the narrative and the published figures line state them (#393). */
-export function outingSeconds(m: Pick<TrackMetrics, "durationSeconds">): number {
-  return m.durationSeconds;
+/** True when the outing never left one place (see {@link isAtRest}). */
+export function stayedPut(m: Pick<TrackMetrics, "routeShape" | "activityHint">): boolean {
+  return m.routeShape === "stationary" || m.activityHint === "stationary";
+}
+
+/**
+ * The outing's seconds as the device reply, the narrative and the published
+ * figures line state them (#393): moving time, without parked gaps (#344). An
+ * outing that stayed in one place keeps the whole span, since the time there is
+ * what it is about. So does one with under {@link MIN_MOVING_S} of moving time.
+ */
+export function outingSeconds(
+  m: Pick<TrackMetrics, "durationSeconds" | "movingSeconds" | "routeShape" | "activityHint">,
+): number {
+  return stayedPut(m) || m.movingSeconds < MIN_MOVING_S ? m.durationSeconds : m.movingSeconds;
 }
 
 /** Aggregate every metric the narrative pipeline needs into one record. */
@@ -265,6 +336,7 @@ export function computeMetrics(pings: KmlPing[]): TrackMetrics {
       startedAt: 0,
       closedAt: 0,
       durationSeconds: 0,
+      movingSeconds: 0,
       distanceKm: 0,
       pace: { avgKmh: 0, p50Kmh: 0, p95Kmh: 0 },
       elevation: { gainM: 0, lossM: 0, minM: 0, maxM: 0 },
@@ -279,6 +351,7 @@ export function computeMetrics(pings: KmlPing[]): TrackMetrics {
     startedAt,
     closedAt,
     durationSeconds: Math.round((closedAt - startedAt) / 1000),
+    movingSeconds: movingSeconds(pings),
     distanceKm: totalDistanceKm(pings),
     pace: paceStats(pings),
     elevation: elevationProfile(pings),
@@ -307,9 +380,9 @@ export interface SamplingAssessment {
   undersampled: boolean;
   /** Velocity-derived distance ÷ Haversine distance; Infinity when the polyline has no length. */
   speedRatio: number;
-  /** Distance implied by the device's reported speeds over the whole session. */
+  /** Distance implied by the device's reported speeds over {@link outingSeconds} (#344). */
   estimatedDistanceKm: number;
-  /** Longest gap between consecutive fixes, in seconds. */
+  /** Longest gap between consecutive fixes, in seconds; parked gaps left out of the time (#344) are not counted. */
   maxGapSeconds: number;
 }
 
@@ -330,11 +403,16 @@ export function samplingAssessment(
   metrics: TrackMetrics,
   thinned = false,
 ): SamplingAssessment {
+  const seconds = outingSeconds(metrics);
+  const leavesOutParked = seconds !== metrics.durationSeconds;
   let maxGapSeconds = 0;
   for (let i = 1; i < pings.length; i++) {
+    // A parked gap is a stop, not a recording gap (#344), unless it is nearly all there is.
+    if (leavesOutParked && isParkedGap(pings[i - 1], pings[i])) continue;
     maxGapSeconds = Math.max(maxGapSeconds, Math.round((pings[i].t - pings[i - 1].t) / 1000));
   }
-  const estimatedDistanceKm = (metrics.pace.avgKmh * metrics.durationSeconds) / 3600;
+  // The outing's time, not the span (#344): parked hours times the average speed imply ground nobody covered.
+  const estimatedDistanceKm = (metrics.pace.avgKmh * seconds) / 3600;
   const speedRatio =
     metrics.distanceKm > 0
       ? estimatedDistanceKm / metrics.distanceKm

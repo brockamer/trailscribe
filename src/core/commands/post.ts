@@ -160,6 +160,7 @@ export async function handlePost(cmd: PostCommand, ctx: HandlePostContext): Prom
         placeName,
         weather,
         words: cmd.note,
+        utcOffsetSeconds: civil?.utcOffsetSeconds,
         env,
       }),
     );

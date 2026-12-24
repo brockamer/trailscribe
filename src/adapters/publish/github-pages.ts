@@ -30,6 +30,11 @@ export interface PublishPostArgs {
   delay?: (ms: number) => Promise<void>;
   /** Injectable for tests; defaults to `new Date()`. */
   now?: () => Date;
+  /**
+   * The position's civil UTC offset from Open-Meteo (#345). When set, the post
+   * is dated by the local day; see {@link journalDate}. Unset falls back to UTC.
+   */
+  utcOffsetSeconds?: number;
 }
 
 export interface PublishPostResult {
@@ -67,6 +72,35 @@ interface ResolvedPublishPath {
   url: string;
 }
 
+/** The largest UTC offset in use (UTC+14, Kiribati), in seconds. */
+const MAX_UTC_OFFSET_S = 14 * 3600;
+
+/**
+ * The date a journal post carries (#345). Jekyll takes a post's URL day and
+ * shown date from front-matter `date:`, converted to the site timezone; the
+ * journal sets none, so GitHub Pages builds in UTC, and a date written with an
+ * offset (`-07:00`) still lands on the UTC day. So with a known offset the
+ * front matter holds the LOCAL wall-clock time with no zone, which Jekyll reads
+ * as UTC and so files under the local day; `date_utc` keeps the instant. The
+ * path, the URL and `date:` all come from the same shifted time, so the link
+ * in the reply is the page Jekyll builds. Accepted cost: feed and sitemap
+ * times are off by the offset. Without an offset nothing changes: UTC, as
+ * before. The same goes for an offset no place on earth has.
+ */
+export function journalDate(
+  instant: Date,
+  utcOffsetSeconds?: number,
+): { pathDate: Date; date: string; dateUtc?: string } {
+  if (utcOffsetSeconds === undefined || !(Math.abs(utcOffsetSeconds) <= MAX_UTC_OFFSET_S)) {
+    return { pathDate: instant, date: instant.toISOString() };
+  }
+  const local = new Date(instant.getTime() + utcOffsetSeconds * 1000);
+  const date =
+    `${local.getUTCFullYear()}-${pad2(local.getUTCMonth() + 1)}-${pad2(local.getUTCDate())} ` +
+    `${pad2(local.getUTCHours())}:${pad2(local.getUTCMinutes())}:${pad2(local.getUTCSeconds())}`;
+  return { pathDate: local, date, dateUtc: instant.toISOString() };
+}
+
 /**
  * Derive the dated path + slug + public URL for a post. Shared across all
  * three publish callers (publishPost, publishTrackPost, publishPostWithImage)
@@ -79,6 +113,7 @@ interface ResolvedPublishPath {
 async function resolvePublishPath(args: {
   env: Env;
   title: string;
+  /** The UTC fields of this Date name the day: pass `journalDate().pathDate`. */
   now: Date;
 }): Promise<ResolvedPublishPath> {
   const yyyy = String(args.now.getUTCFullYear());
@@ -139,18 +174,20 @@ export async function publishPost(args: PublishPostArgs): Promise<PublishPostRes
   const hidePin = hintsAtHome("post", [title, haiku, body], [args.words], [placeName]);
   const now = (args.now ?? (() => new Date()))();
   const delay = args.delay ?? defaultDelay;
+  const dated = journalDate(now, args.utcOffsetSeconds);
 
   const result = await publishMarkdown({
     env,
     title,
-    now,
+    now: dated.pathDate,
     delay,
     renderFn: () =>
       renderMarkdown({
         title,
         haiku,
         body,
-        date: now.toISOString(),
+        date: dated.date,
+        dateUtc: dated.dateUtc,
         lat,
         lon,
         placeName,
@@ -281,6 +318,8 @@ interface RenderArgs {
   haiku: string;
   body: string;
   date: string;
+  /** Set only when `date` is local wall-clock time (#345). */
+  dateUtc?: string;
   lat?: number;
   lon?: number;
   placeName?: string;
@@ -335,6 +374,7 @@ function renderMarkdown(a: RenderArgs): string {
   const lines: string[] = ["---"];
   lines.push(`title: ${quoteYaml(escapeJournalText(a.title))}`);
   lines.push(`date: ${a.date}`);
+  if (a.dateUtc !== undefined) lines.push(`date_utc: ${a.dateUtc}`);
   const location = renderLocation({ ...a, place: a.placeName });
   if (location) lines.push(location);
   if (a.weather !== undefined) {
@@ -503,8 +543,9 @@ export async function publishPostWithImage(
   const { title, haiku, body, lat, lon, placeName, weather, env, image } = args;
   const hidePin = hintsAtHome("postimg", [title, haiku, body], [args.words], [placeName]);
   const now = (args.now ?? (() => new Date()))();
+  const dated = journalDate(now, args.utcOffsetSeconds);
 
-  const resolved = await resolvePublishPath({ env, title, now });
+  const resolved = await resolvePublishPath({ env, title, now: dated.pathDate });
 
   const ext = extensionForMime(image.mimeType);
   const imagePath = image.pathTemplate
@@ -518,7 +559,8 @@ export async function publishPostWithImage(
     title,
     haiku,
     body,
-    date: now.toISOString(),
+    date: dated.date,
+    dateUtc: dated.dateUtc,
     lat,
     lon,
     placeName,
@@ -670,6 +712,7 @@ function renderMarkdownWithImage(a: RenderArgsWithImage): string {
   const lines: string[] = ["---"];
   lines.push(`title: ${quoteYaml(escapeJournalText(a.title))}`);
   lines.push(`date: ${a.date}`);
+  if (a.dateUtc !== undefined) lines.push(`date_utc: ${a.dateUtc}`);
   lines.push(`image: ${sitePath}`);
   // `header.og_image` feeds `og:image`. Not `header.image`: that renders a hero.
   lines.push("header:");
@@ -723,6 +766,8 @@ export interface PublishTrackPostArgs {
   now?: () => Date;
   /** The notes sent during the outing. Never published; checked for a hint of home (#404). */
   words?: readonly string[];
+  /** Civil UTC offset at the session (#345); see {@link journalDate}. Unset dates by UTC. */
+  utcOffsetSeconds?: number;
   /** Posts to link under "## Posts from this outing". Ignored for a stationary session (D11). */
   posts?: readonly TrackPostLink[];
 }
@@ -760,15 +805,17 @@ export async function publishTrackPost(args: PublishTrackPostArgs): Promise<Publ
   const hidePin = homely || unchecked || isStationary(metrics);
   const now = (args.now ?? (() => new Date(metrics.closedAt)))();
   const delay = args.delay ?? defaultDelay;
+  const dated = journalDate(now, args.utcOffsetSeconds);
 
   return publishMarkdown({
     env,
     title,
-    now,
+    now: dated.pathDate,
     delay,
     renderFn: () =>
       renderTrackMarkdown({
         title,
+        dated: journalDate(new Date(metrics.closedAt), args.utcOffsetSeconds),
         haiku,
         body,
         metrics,
@@ -792,6 +839,7 @@ export async function publishTrackPost(args: PublishTrackPostArgs): Promise<Publ
 
 function renderTrackMarkdown(a: {
   title: string;
+  dated: { date: string; dateUtc?: string };
   haiku: string;
   body: string;
   metrics: TrackMetrics;
@@ -811,7 +859,8 @@ function renderTrackMarkdown(a: {
   const m = a.metrics;
   const lines: string[] = ["---"];
   lines.push(`title: ${quoteYaml(escapeJournalText(a.title))}`);
-  lines.push(`date: ${new Date(m.closedAt).toISOString()}`);
+  lines.push(`date: ${a.dated.date}`);
+  if (a.dated.dateUtc !== undefined) lines.push(`date_utc: ${a.dated.dateUtc}`);
   lines.push(`type: track`);
   lines.push(`track:`);
   lines.push(`  started_at: ${new Date(m.startedAt).toISOString()}`);

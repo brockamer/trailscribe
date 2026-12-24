@@ -1207,6 +1207,9 @@ export async function handleStopTrack(
       Date.now() - metrics.closedAt <= WEATHER_FRESH_MS
         ? knownWeather(weatherDetail?.text)
         : undefined;
+    // Dates the post by the local day (#345), from the finish. Kept when the reading
+    // is too old to print: the offset belongs to the place. It is the offset at lookup
+    // time, so a clock change since the finish shifts the local time by an hour.
     const utcOffsetSeconds = weatherDetail?.civil?.utcOffsetSeconds;
     const startCivil =
       startWxSettled.status === "fulfilled" ? startWxSettled.value.civil : undefined;
@@ -1311,6 +1314,7 @@ export async function handleStopTrack(
           startPlace: typeof startPlace === "string" ? startPlace : undefined,
           endPlace: typeof endPlace === "string" ? endPlace : undefined,
           weather: typeof weather === "string" ? weather : undefined,
+          utcOffsetSeconds,
           env,
           posts: outing.posts,
           words: outing.notes.map((n) => n.text),

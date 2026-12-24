@@ -42,7 +42,9 @@ const NARRATIVE = {
 };
 
 /** Route fetches; `replicateCreate` and `download` let a test choose failures. */
-function routeFetch(opts: { replicateCreate?: () => Response; download?: () => Response } = {}) {
+function routeFetch(
+  opts: { replicateCreate?: () => Response; download?: () => Response; weather?: unknown } = {},
+) {
   calls = [];
   globalThis.fetch = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => {
     const u = typeof url === "string" ? url : url.toString();
@@ -50,7 +52,7 @@ function routeFetch(opts: { replicateCreate?: () => Response; download?: () => R
     if (u.includes("nominatim"))
       return json({ address: { locality: "Lake Sabrina", state: "Washington" } });
     if (u.includes("api.open-meteo.com"))
-      return json({ current: { temperature_2m: 42, weather_code: 0 } });
+      return json(opts.weather ?? { current: { temperature_2m: 42, weather_code: 0 } });
     if (u.includes("/chat/completions")) return json(NARRATIVE);
     if (u.includes("api.replicate.com") && u.endsWith("/predictions")) {
       return opts.replicateCreate
@@ -214,6 +216,55 @@ describe("finishPostImg (#268)", () => {
     expect(r.journalUrl).toMatch(/^https:\/\/brockamer\.github\.io\/trailscribe-journal\//);
     expect(commits()).toHaveLength(1);
     expect((await monthlyTotals(env)).image_requests).toBe(1);
+  });
+
+  test("the job keeps the weather call's UTC offset for the callback (#345)", async () => {
+    routeFetch({
+      weather: { current: { temperature_2m: 42, weather_code: 0 }, utc_offset_seconds: -25200 },
+    });
+    await startPostImg({ type: "postimg", caption: "sunset" }, ctx());
+    expect((await readJob(env, KEY))?.utcOffsetSeconds).toBe(-25200);
+  });
+
+  test("a failed picture's text post is dated by the job's local day too (#345)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-05-03T02:24:30Z")); // 19:24 PDT on 2 May
+    try {
+      routeFetch();
+      const r = await finishPostImg({
+        env,
+        idemKey: KEY,
+        job: { ...JOB, utcOffsetSeconds: -25200 },
+        prediction: { id: "pred-1", status: "failed", error: "x" },
+      });
+      expect(r.journalUrl).toContain("/2026/05/02/");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("the callback dates the commit by the job's local day (#345)", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-05-03T02:24:30Z")); // 19:24 PDT on 2 May
+    try {
+      routeFetch();
+      await finishPostImg({
+        env,
+        idemKey: KEY,
+        job: { ...JOB, utcOffsetSeconds: -25200 },
+        prediction: {
+          id: "pred-1",
+          status: "succeeded",
+          output: "https://replicate.delivery/a.webp",
+        },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    const body = String(commits()[0].init?.body);
+    expect(body).toContain("_posts/2026-05-02-");
+    expect(body).toContain("assets/images/2026-05-02-");
+    expect(body).not.toContain("2026-05-03-");
   });
 
   test("Review Focus 3: failed, canceled and aborted each give text-only and the fallback body", async () => {

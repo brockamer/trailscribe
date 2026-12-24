@@ -379,6 +379,26 @@ describe("#124 bare !post — narrative built from metadata, no caption", () => 
     expect(userMsg).toMatch(/^Local time: 03:28 — night$/m);
   });
 
+  test("an evening !post is filed under the local day, not the UTC day (#345)", async () => {
+    // 2026-10-02T03:30Z is 20:30 PDT on 1 October. The post is dated when it publishes.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.UTC(2026, 9, 2, 3, 30));
+    try {
+      await barePostUserPrompt(
+        AVALON_PDT,
+        { lat: 34.026, lon: -118.76 },
+        Date.UTC(2026, 9, 2, 3, 30),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+    const put = fetchSpy.mock.calls.find(
+      (c: unknown[]) =>
+        String(c[0]).includes("api.github.com") && (c[1] as RequestInit)?.method === "PUT",
+    );
+    expect(String(put![0])).toContain("/contents/_posts/2026-10-01-");
+  });
+
   test("bare !post with no UTC offset from the weather call gets the period only (#274)", async () => {
     // 05:17Z at 120°W is 21:17 mean solar time — night.
     const userMsg = await barePostUserPrompt(
